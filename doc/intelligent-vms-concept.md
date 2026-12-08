@@ -97,7 +97,7 @@
 flowchart LR
     subgraph VMS["VMS 애플리케이션 (C++ / Qt6 / FFmpeg)"]
         UI[UI 레이어<br/>Live · AI Search · Playback · Device]
-        CM[CameraManager<br/>항상 실행 세션]
+        CM[StreamManager<br/>항상 실행 세션]
         REC[Recorder<br/>메인 스트림 remux → 세그먼트]
         CAP[CaptureScheduler<br/>서브 스트림 디코드 → 주기 캡처]
         AQ[AnalysisQueue<br/>재시도 · 백프레셔]

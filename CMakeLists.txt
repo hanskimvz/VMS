@@ -11,16 +11,19 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     add_compile_options(-Wall -Wextra)
 endif()
 
-# Find Qt6
-find_package(Qt6 REQUIRED COMPONENTS 
-    Widgets 
-    Network 
+# 모든 실행 파일을 build/ 바로 아래에 둔다 (deploy.bat 이 build/VMS.exe 를 찾는다).
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
+
+find_package(Qt6 REQUIRED COMPONENTS
+    Core
+    Gui
+    Widgets
+    Network
     Sql
 )
 
-# Find FFmpeg
 find_package(PkgConfig REQUIRED)
-pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET
+pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET GLOBAL
     libavcodec
     libavformat
     libavutil
@@ -28,100 +31,18 @@ pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET
     libswresample
 )
 
-# Source files
-set(CORE_SOURCES
-    src/core/camera.cpp
-    src/core/camera_manager.cpp
-    src/core/stream_receiver.cpp
-    src/core/stream_health_checker.cpp
-    src/core/video_decoder.cpp
-    src/core/recorder.cpp
-    src/core/onvif_client.cpp
-    src/core/playback_controller.cpp
-    src/core/device_discovery.cpp
-    src/core/local_interfaces.cpp
-)
+# 모듈(정적 라이브러리). 의존 방향: common <- device <- stream <- ui_common <- device_ui
+add_subdirectory(libs/common)
+add_subdirectory(libs/device)
+add_subdirectory(libs/stream)
+add_subdirectory(libs/event)
+add_subdirectory(libs/record)
+add_subdirectory(libs/ui_common)
+add_subdirectory(libs/device_ui)
+add_subdirectory(libs/settings_ui)
 
-set(CORE_HEADERS
-    src/core/camera.h
-    src/core/camera_manager.h
-    src/core/stream_receiver.h
-    src/core/stream_health_checker.h
-    src/core/video_decoder.h
-    src/core/recorder.h
-    src/core/onvif_client.h
-    src/core/playback_controller.h
-    src/core/device_discovery.h
-    src/core/local_interfaces.h
-)
-
-set(UI_SOURCES
-    src/ui/main_window.cpp
-    src/ui/video_widget.cpp
-    src/ui/video_grid.cpp
-    src/ui/camera_tree.cpp
-    src/ui/playback_view.cpp
-    src/ui/timeline_widget.cpp
-    src/ui/ptz_control.cpp
-    src/ui/add_camera_dialog.cpp
-    src/ui/device_manage_widget.cpp
-    src/ui/network_settings_dialog.cpp
-)
-
-set(UI_HEADERS
-    src/ui/main_window.h
-    src/ui/video_widget.h
-    src/ui/video_grid.h
-    src/ui/camera_tree.h
-    src/ui/playback_view.h
-    src/ui/timeline_widget.h
-    src/ui/ptz_control.h
-    src/ui/add_camera_dialog.h
-    src/ui/device_manage_widget.h
-    src/ui/network_settings_dialog.h
-)
-
-set(UTILS_SOURCES
-    src/utils/database.cpp
-)
-
-set(UTILS_HEADERS
-    src/utils/database.h
-)
-
-# Resources
-set(RESOURCES
-    resources/resources.qrc
-)
-
-# Main executable
-add_executable(${PROJECT_NAME}
-    src/main.cpp
-    ${CORE_SOURCES}
-    ${CORE_HEADERS}
-    ${UI_SOURCES}
-    ${UI_HEADERS}
-    ${UTILS_SOURCES}
-    ${UTILS_HEADERS}
-    ${RESOURCES}
-)
-
-target_include_directories(${PROJECT_NAME} PRIVATE
-    ${CMAKE_SOURCE_DIR}/src
-    ${CMAKE_SOURCE_DIR}/src/core
-    ${CMAKE_SOURCE_DIR}/src/ui
-    ${CMAKE_SOURCE_DIR}/src/utils
-)
-
-target_link_libraries(${PROJECT_NAME} PRIVATE
-    Qt6::Widgets
-    Qt6::Network
-    Qt6::Sql
-    PkgConfig::FFMPEG
-)
-
-# Windows specific
-if(WIN32)
-    target_link_libraries(${PROJECT_NAME} PRIVATE ws2_32)
-    set_target_properties(${PROJECT_NAME} PROPERTIES WIN32_EXECUTABLE TRUE)
-endif()
+# 실행 파일
+add_subdirectory(apps/vms)
+add_subdirectory(apps/device_manager)
+add_subdirectory(apps/system_settings)
+add_subdirectory(apps/engine)

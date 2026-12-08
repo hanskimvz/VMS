@@ -48,7 +48,7 @@ cmake --build build-release -j4
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && ninja -C build
 ```
 
-실행: `./build/VMS.exe`. 로그는 `%APPDATA%/VMS/VMS/vms_debug.log`에 쓰인다. 빌드는 `-Wall -Wextra`에서 경고 0을 유지한다.
+실행: `./build/VMS.exe` (전체), `./build/device_manager.exe` (장치 관리만), `./build/system_settings.exe` (시스템 설정만. `--no-login` 으로 로그인 생략, `--page 2` 처럼 처음 보일 페이지 지정), `./build/vms_engine.exe` (엔진: 녹화와 카메라 이벤트. VMS.exe 와 함께 실행 가능). 엔진을 짧게 시험하려면 `./build/vms_engine.exe --storage D:/rec --segment 20 --duration 60 --camera <이름>`, 끝낼 때는 Ctrl+C. VMS.exe 의 로그는 `%APPDATA%/VMS/VMS/vms_debug.log`에 쓰인다. 빌드는 `-Wall -Wextra`에서 경고 0을 유지한다.
 
 테스트 스위트와 린터는 없다. 검증은 빌드 → 실행 → 로그 확인이다.
 
@@ -62,20 +62,28 @@ VMS/
 ├── deploy.bat               # Release 빌드 → deploy/ 폴더 생성
 ├── cam_device_manager.bat   # Camera/ Python 도구 실행
 ├── doc/                     # 이 문서들 (doc/README.md가 목차)
-├── src/
-│   ├── main.cpp             # 로그 핸들러 설치, FFmpeg 네트워크 초기화, MainWindow
-│   ├── core/                # CameraManager, StreamReceiver, OnvifClient, DeviceDiscovery,
-│   │                        # PlaybackController, Recorder(미연결), VideoDecoder(미연결)
-│   ├── ui/                  # MainWindow, VideoGrid, VideoWidget, CameraTree, DeviceManageWidget,
-│   │                        # AddCameraDialog, NetworkSettingsDialog, PlaybackView, TimelineWidget,
-│   │                        # PtzControl(미연결)
-│   ├── utils/database.*     # SQLite 래퍼
-│   └── image/logo.png
-├── resources/resources.qrc
+├── libs/                    # 모듈(정적 라이브러리). 폴더마다 CMakeLists.txt
+│   ├── common/              # vms_common: installAppLog (로그 핸들러), AppSettings (settings.ini), installAppLanguage
+│   ├── device/              # vms_device: DeviceRegistry, Database, CameraInfo, OnvifClient,
+│   │                        # DeviceDiscovery, local_interfaces. FFmpeg·Widgets 의존 금지
+│   ├── stream/              # vms_stream: StreamManager, StreamReceiver, StreamHealthChecker,
+│   │                        # PlaybackController, VideoDecoder(미연결)
+│   ├── event/               # vms_event: OnvifMetadataParser (메타데이터 트랙 → CameraEvent)
+│   ├── record/              # vms_record: RecordManager, RecordSession, SegmentWriter. Qt Gui 의존 금지
+│   ├── ui_common/           # vms_ui_common: VideoWidget, applyDarkTheme
+│   ├── device_ui/           # vms_device_ui: DeviceManageWidget, AddCameraDialog, NetworkSettingsDialog
+│   └── settings_ui/         # vms_settings_ui: SystemSettingsWidget, 설정 페이지들, UserEditDialog, LoginDialog
+├── apps/                    # 실행 파일
+│   ├── vms/                 # VMS.exe: main, MainWindow, VideoGrid, CameraTree, PlaybackView,
+│   │                        # TimelineWidget, PtzControl(미연결)
+│   ├── engine/              # vms_engine.exe: 화면 없는 엔진. 녹화 + 카메라 이벤트 저장
+│   ├── device_manager/      # device_manager.exe: 장치 관리 화면 단독 실행
+│   └── system_settings/     # system_settings.exe: 시스템 설정 화면 단독 실행
+├── resources/               # resources.qrc, images/logo.png
 ├── Camera/                  # 별도 PyQt5 도구: 특정 벤더 HTTP JSON API(/api/v1/...) 설정 도구. CMake 빌드와 무관
 ├── OnViF/discovery.py       # WS-Discovery 실험 스크립트
 ├── python-3.8.10-embed-amd64/  # Camera/ 도구용 임베디드 파이썬 (git 제외)
-└── rapidvms/                # 참고용 원본 (git 제외, AGPL). 코드 복사 금지
+└── __rapidvms/              # 참고용 원본 (git 제외, AGPL). 코드 복사 금지
 ```
 
 ## 4. 코딩 규칙
@@ -84,22 +92,26 @@ VMS/
 
 | 항목 | 규칙 | 예 |
 |------|------|----|
-| 클래스 | PascalCase | `CameraManager` |
+| 클래스 | PascalCase | `DeviceRegistry` |
 | 함수 | camelCase | `startStream()` |
 | 슬롯 | `onXxx()` | `onCameraAdded()` |
 | 멤버 변수 | `m_camelCase` | `m_cameras` |
 | 상수 | UPPER_SNAKE | `MAX_RETRIES` |
-| 파일 | snake_case | `camera_manager.cpp` |
+| 파일 | snake_case | `device_registry.cpp` |
 
 ### 4.2 헤더
 
-`#ifndef CAMERA_MANAGER_H` 스타일 가드. `#pragma once`는 쓰지 않는다. FFmpeg 헤더는 반드시 `extern "C" { }`로 감싼다.
+`#ifndef DEVICE_REGISTRY_H` 스타일 가드. `#pragma once`는 쓰지 않는다. FFmpeg 헤더는 반드시 `extern "C" { }`로 감싼다.
 
-인클루드 경로는 평평하다. `src/`, `src/core`, `src/ui`, `src/utils`가 모두 include 경로라 `#include "camera_manager.h"`로 어디서든 접근한다.
+인클루드 경로는 평평하다. 각 라이브러리가 자기 폴더를 PUBLIC include 경로로 내보내므로, 그 라이브러리를 링크한 타깃에서는 `#include "device_registry.h"`처럼 파일 이름만 쓴다. 링크하지 않은 모듈의 헤더는 보이지 않는다(예: `libs/device` 에서 `stream_receiver.h` 를 include 하면 빌드가 깨진다. 의도된 경계다).
+
+시그널/슬롯 인자로 쓰는 타입은 헤더에서 전방 선언하지 말고 정의된 헤더를 include 한다. moc 이 생성한 코드는 라이브러리마다 따로 컴파일되므로 불완전 타입이면 빌드가 실패한다.
 
 ### 4.3 새 파일 추가
 
-`CMakeLists.txt`의 `CORE_SOURCES`/`CORE_HEADERS`, `UI_SOURCES`/`UI_HEADERS`, `UTILS_*`에 **헤더까지** 추가한다. AUTOMOC이 `Q_OBJECT` 헤더를 찾으려면 목록에 있어야 한다.
+파일이 속한 모듈의 `CMakeLists.txt`(`libs/<모듈>/` 또는 `apps/<앱>/`)에 **헤더까지** 추가한다. AUTOMOC이 `Q_OBJECT` 헤더를 찾으려면 목록에 있어야 한다.
+
+새 모듈은 `libs/<이름>/CMakeLists.txt`에 `add_library(vms_<이름> STATIC ...)`로 만들고 최상위 `CMakeLists.txt`에 `add_subdirectory`를 추가한다. 그 모듈만 띄우는 실행 파일은 `apps/<이름>/`에 `main.cpp` 하나로 둔다(`apps/device_manager` 참고).
 
 ### 4.4 Qt 시그널/슬롯
 
@@ -109,7 +121,7 @@ signals:
 private slots:
     void onCameraAdded(const QString& id);
 
-connect(m_cameraManager, &CameraManager::cameraAdded,
+connect(m_deviceRegistry, &DeviceRegistry::cameraAdded,
         this, &MainWindow::onCameraAdded);
 ```
 
@@ -117,13 +129,13 @@ connect(m_cameraManager, &CameraManager::cameraAdded,
 
 ### 4.5 메모리
 
-- Qt 객체는 부모‑자식으로 관리. `MainWindow`의 `CameraManager`, `OnvifClient`는 `unique_ptr`이면서 부모도 `this`다(먼저 `unique_ptr`이 지우고, 지워진 자식은 부모 목록에서 빠지므로 이중 해제는 없다).
+- Qt 객체는 부모‑자식으로 관리. `MainWindow`의 `DeviceRegistry`, `StreamManager`, `OnvifClient`는 `unique_ptr`이면서 부모도 `this`다(먼저 `unique_ptr`이 지우고, 지워진 자식은 부모 목록에서 빠지므로 이중 해제는 없다).
 - FFmpeg 컨텍스트를 가진 클래스는 `cleanup()`을 두고 소멸자와 재오픈 시 호출한다.
 - `QObject`를 다른 객체가 참조 중일 때 지우려면 `deleteLater()`를 쓰고, 참조하는 쪽은 `QPointer`나 `destroyed` 시그널로 방어한다(known‑issues 1의 교훈).
 
 ### 4.6 로깅
 
-`qDebug/qWarning/qCritical`만 쓴다. `main.cpp`의 핸들러가 stderr와 `%APPDATA%/VMS/VMS/vms_debug.log`로 보내며 뮤텍스로 직렬화되어 있어 워커 스레드에서 불러도 된다. 비밀번호가 포함된 URL이나 SOAP 본문을 로그에 남기지 않는다.
+`qDebug/qWarning/qCritical`만 쓴다. `installAppLog()`(libs/common)가 설치한 핸들러가 stderr와 `%APPDATA%/VMS/VMS/vms_debug.log`(device_manager.exe 는 `device_manager_debug.log`)로 보내며 뮤텍스로 직렬화되어 있어 워커 스레드에서 불러도 된다. 비밀번호가 포함된 URL이나 SOAP 본문을 로그에 남기지 않는다.
 
 ## 5. FFmpeg 패턴
 

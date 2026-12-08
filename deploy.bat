@@ -46,6 +46,11 @@ mkdir "%DEPLOY_DIR%"
 :: EXE 복사
 echo [2/6] 실행 파일 복사...
 copy "%BUILD_DIR%\%EXE_NAME%" "%DEPLOY_DIR%\" >nul
+:: 모듈 단독 실행 파일 (VMS.exe 와 같은 Qt/FFmpeg DLL 을 쓴다)
+if exist "%BUILD_DIR%\device_manager.exe" copy "%BUILD_DIR%\device_manager.exe" "%DEPLOY_DIR%\" >nul
+if exist "%BUILD_DIR%\system_settings.exe" copy "%BUILD_DIR%\system_settings.exe" "%DEPLOY_DIR%\" >nul
+:: 엔진 (화면 없이 녹화와 카메라 이벤트 저장)
+if exist "%BUILD_DIR%\vms_engine.exe" copy "%BUILD_DIR%\vms_engine.exe" "%DEPLOY_DIR%\" >nul
 
 :: windeployqt 실행
 echo [3/6] Qt 의존성 복사 (windeployqt)...

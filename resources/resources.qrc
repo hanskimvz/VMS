@@ -1,6 +1,6 @@
 <RCC>
     <qresource prefix="/images">
-        <file alias="logo.png">../src/image/logo.png</file>
+        <file alias="logo.png">images/logo.png</file>
     </qresource>
     <qresource prefix="/icons">
     </qresource>

@@ -7,6 +7,7 @@
 
 | 순서 | 문서 | 내용 | 대상 |
 |------|------|------|------|
+| 0 | [system-overview.md](system-overview.md) | **전체 구조 지도.** 프로세스(VMS.exe, 엔진, Analyzer, 웹), 모듈, 화면, 저장소와 그 사이의 약속. 구현/계획 표시와 미결정 항목 | 전원. 가장 먼저 |
 | 1 | [intelligent-vms-concept.md](intelligent-vms-concept.md) | 제품 개념, 사용자 시나리오, 요구사항, 목표 아키텍처, 메타데이터 스키마, Analyzer 인터페이스, 검색 설계, UI | 기획, 설계, 개발 전원 |
 | 2 | [intelligent-vms-research.md](intelligent-vms-research.md) | VLM/엔진 선택지 조사, Ollama 연동 상세, 처리량·저장량·하드웨어 계산, 검색 방식 비교, 리스크, 단계별 로드맵, 의견 | 설계, 의사결정 |
 | 3 | [architecture.md](architecture.md) | **현재 코드**의 레이어, 클래스, 데이터 흐름, 스레딩 모델. 구현 상태 표기 포함 | 개발 |

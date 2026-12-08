@@ -1,34 +1,41 @@
-# VMS 아키텍처 (현재 코드 기준)
+| `vms_engine.exe` | `apps/engine` | 화면 없는 엔진(콘솔). 등록된 카메라 전부를 녹화하고 카메라 이벤트를 저장 | `vms_common`, `vms_record` |
+# VMS 아키텍처 (현재 코드 기준)`PlaybackController`, `VideoDecoder` | `vms_device`, Qt Gui, FFmpeg |
+| `vms_event` | `libs/event` | `OnvifMetadataParser` (메타데이터 트랙 → `CameraEvent`) | `vms_device`, Qt Core |
+| `vms_record` | `libs/record` | `RecordManager`, `RecordSession`, `SegmentWriter` | `vms_device`, `vms_event`, Qt Core, FFmpeg. **Qt Gui 없음** |
 
-마지막 검토: 2026‑09‑06. 이 문서는 **현재 구현된 것**만 적는다. 목표 아키텍처는 [intelligent-vms-concept.md](intelligent-vms-concept.md) 5절을 본다.
+마지막 검토: 2026‑12‑06. 이 문서는 **현재 구현된 것**만 적는다. 목표 아키텍처는 [intelligent-vms-concept.md](intelligent-vms-concept.md) 5절을 본다.
 
 ## 개요
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                        UI Layer  (src/ui)                    │
-│  MainWindow · VideoGrid · VideoWidget · CameraTree            │
-│  DeviceManageWidget · AddCameraDialog · NetworkSettingsDialog │
-│  PlaybackView · TimelineWidget                                │
-├─────────────────────────────────────────────────────────────┤
-│                       Core Layer  (src/core)                 │
-│  CameraManager · StreamReceiver · OnvifClient                 │
-│  DeviceDiscovery · PlaybackController                         │
-├─────────────────────────────────────────────────────────────┤
-│                     Utils Layer  (src/utils)                 │
-│  Database (SQLite)                                            │
-├─────────────────────────────────────────────────────────────┤
-│           Qt6 (Widgets, Network, Sql) · FFmpeg 8              │
-└─────────────────────────────────────────────────────────────┘
-```
+코드는 모듈(정적 라이브러리)과 그것을 링크하는 실행 파일로 나뉜다(2026‑12‑06 재구성). 모듈마다 작은 실행 파일을 둘 수 있어 그 모듈만 띄워 디버깅한다. 실행 파일끼리 IPC 는 하지 않고 같은 라이브러리를 링크한다.
+
+| 타깃 | 위치 | 내용 | 의존 |
+|------|------|------|------|
+| `vms_common` | `libs/common` | 로그 핸들러(`installAppLog`), 시스템 설정(`AppSettings`, settings.ini), 언어(`installAppLanguage`) | Qt Core |
+| `vms_device` | `libs/device` | `DeviceRegistry`, `Database`, `CameraInfo`, `OnvifClient`, `DeviceDiscovery`, `local_interfaces` | Qt Core/Network/Sql. **FFmpeg·Widgets 없음** |
+| `vms_stream` | `libs/stream` | `StreamManager`, `StreamReceiver`, `StreamHealthChecker`, `PlaybackController`, `Recorder`, `VideoDecoder` | `vms_device`, Qt Gui, FFmpeg |
+| `vms_ui_common` | `libs/ui_common` | `VideoWidget`, `applyDarkTheme()` | `vms_stream`, Qt Widgets |
+| `vms_device_ui` | `libs/device_ui` | `DeviceManageWidget`, `AddCameraDialog`, `NetworkSettingsDialog` | `vms_device`, `vms_stream`(미리보기), `vms_ui_common` |
+| `VMS.exe` | `apps/vms` | `MainWindow`, `VideoGrid`, `CameraTree`, `PlaybackView`, `TimelineWidget`, `PtzControl` | 전부 |
+| `device_manager.exe` | `apps/device_manager` | 장치 관리 화면만 단독 실행 | `vms_common`, `vms_device_ui` |
+| `vms_settings_ui` | `libs/settings_ui` | `SystemSettingsWidget`, 설정 페이지 4개(`SettingsPage` 상속), `UserEditDialog`, `LoginDialog` | `vms_common`, `vms_device`, Qt Widgets. **FFmpeg 없음** |
+| `system_settings.exe` | `apps/system_settings` | 시스템 설정 화면만 단독 실행 | `vms_ui_common`, `vms_settings_ui` |
+
+`system_settings.exe`는 VMS.exe와 같은 `settings.ini`와 같은 DB(`users` 테이블만 쓴다)를 쓰고 로그는 `system_settings_debug.log`에 남긴다. WAL 이라 VMS.exe·엔진과 함께 띄워도 된다. 로그인을 요구하는 설정이면 관리자 로그인을 묻는다. `--no-login`(디버깅·복구용), `--page <n>`(처음 보일 페이지).
+
+**시스템 설정의 흐름.** `AppSettings`는 필요한 곳에서 만들어 읽고 버리는 값 객체다. 만들 때마다 파일을 다시 보므로 프로세스 사이의 알림 없이도 다음 읽기에 반영된다. 설정 화면은 `SettingsPage::load → changed() → validate → save` 순서로 돌고, Apply 뒤 `SystemSettingsWidget::settingsApplied()`가 난다. 읽는 곳: 검색 프로토콜·시간은 `DeviceManageWidget::onStartSearch`, 카메라 기본 계정·ONVIF 포트는 `AddCameraDialog`, RTSP 전송 방식·타임아웃은 `StreamReceiver`·`StreamHealthChecker`·`RecordSession`, 녹화 폴더·세그먼트 길이는 엔진의 명령줄 기본값, 디스크 할당은 엔진의 `StorageCleaner`(1분마다. 닫힌 세그먼트만 지운다).
+
+`device_manager.exe`는 VMS.exe와 같은 DB(`%APPDATA%/VMS/VMS/vms.db`)를 쓰고 로그만 `device_manager_debug.log`로 따로 남긴다. 두 프로그램은 실행 중 서로의 변경을 알지 못하므로(각자 메모리에 목록을 올려 둔다) 동시에 띄우지 않는다.
+
+`vms_engine.exe`는 VMS.exe와 함께 실행한다. DB는 WAL 모드로 열고, 엔진은 `recordings`와 `camera_events`에만 쓰며 카메라 목록은 10초마다 다시 읽는다(`DeviceRegistry::reload()`). 카메라마다 `RecordSession` 스레드 하나가 메인 스트림을 읽어 **디코드 없이** 영상·오디오는 `SegmentWriter`(MKV remux)로, 메타데이터 트랙은 `OnvifMetadataParser`로 보낸다. DB 쓰기는 시그널을 받은 `RecordManager`가 메인 스레드에서 한다. 로그는 `vms_engine_debug.log`.
 
 ## 클래스와 구현 상태
 
-### UI Layer
+### UI (libs/ui_common, libs/device_ui, apps/vms)
 
 | 클래스 | 역할 | 상태 |
 |--------|------|------|
-| `MainWindow` | 헤더 탭(Main View / Device Manage / Playback / Record Schedule / Sys. Settings), 좌측 카메라 트리, 중앙 `QStackedWidget`, 하단 레이아웃 버튼. `CameraManager`와 `OnvifClient`를 `unique_ptr`로 소유 | 구현. Record Schedule, Sys. Settings 탭은 플레이스홀더 |
+| `MainWindow` | 헤더 탭(Main View / Device Manage / Playback / Record Schedule / Sys. Settings), 좌측 카메라 트리, 중앙 `QStackedWidget`, 하단 레이아웃 버튼. `DeviceRegistry`, `StreamManager`, `OnvifClient`를 `unique_ptr`로 소유 | 구현. Record Schedule 탭은 플레이스홀더. Sys. Settings 탭은 `SystemSettingsWidget` |
 | `VideoGrid` | 1×1, 2×2, 1+7, 3×3, 4×4 레이아웃. 더블클릭 최대화 토글. F2로 통계 오버레이 | 구현 |
 | `VideoWidget` | 스트림 1개 표시. `frameReady`를 큐드 커넥션으로 받아 33ms 타이머로 스케일·그리기 | 구현 |
 | `CameraTree` | 카메라 목록, 30초마다 TCP 핑으로 온라인 아이콘(도달 가능 여부), 우클릭 메뉴(Start/Stop은 실제 스트리밍 여부, Edit/Delete). Start와 Edit는 시그널로 `MainWindow`에 위임 | 구현 |
@@ -39,21 +46,23 @@
 | `TimelineWidget` | 구간 표시, 휠 줌, 클릭 탐색 | 구현 (데이터 연결 없음) |
 | `PtzControl` | PTZ 방향 패드 | 컴파일만 됨. `MainWindow`에 배치되지 않음 |
 
-### Core Layer
+### Core (libs/device, libs/stream)
 
 | 클래스 | 역할 | 상태 |
 |--------|------|------|
 | `CameraInfo` (`camera.h`) | 카메라 데이터 구조. 메인/서브 RTSP URL, ONVIF 경로, 기본 URL 추측 로직 | 구현 |
-| `CameraManager` | 카메라 CRUD + DB 동기화. 카메라별 `StreamReceiver` 1개 소유. 메인/서브 전환(`restartStream`) | 구현 |
+| `DeviceRegistry` | 카메라 CRUD + DB 동기화. 목록은 메모리(`QMap`)에 두고 변경만 SQLite 에 쓴다. 스트림 상태(런타임 값)를 보관하고 `cameraStatusChanged` 로 알린다 | 구현 |
+| `StreamManager` | 카메라별 `StreamReceiver` 1개 소유. 메인/서브 전환(`restartStream`). `StreamHealthChecker` 로 60초마다 메인/서브 스트림을 확인해 `DeviceRegistry::setStreamState` 로 기록. 레지스트리의 추가/수정/삭제 시그널을 따라간다 | 구현 |
 | `StreamReceiver` | `QThread`. `open()`에서 `avformat_open_input`(호출 스레드에서 최대 5초 블로킹), `run()`에서 read→decode→`sws_scale`→RGB32 `QImage`→`frameReady` emit. `stop()`은 FFmpeg interrupt callback으로 블로킹을 끊고 스레드 종료를 기다린다. 통계 | 구현 |
 | `OnvifClient` | WS‑Discovery(인터페이스마다 소켓, 프로브 2회, IP 기준 중복 제거), SOAP 직접 생성(WS‑Security UsernameToken 다이제스트), GetServices/GetCapabilities/GetDeviceInformation/GetProfiles/GetStreamUri/PTZ ContinuousMove·Stop/네트워크 설정. 단일 `QNetworkAccessManager`, 500/503 재시도 | 구현. 인스턴스 1개를 여러 위젯이 공유 |
 | `DeviceDiscovery` | mDNS(5353), SSDP(1900) 검색. 인터페이스마다 소켓을 만들어 각각 질의하고 0.9초마다 재전송. 휴리스틱으로 카메라 여부 판단 | 구현. WS‑Discovery는 `OnvifClient`가 담당 |
 | `local_interfaces` (함수) | 검색에 쓸 IPv4 인터페이스 열거, 인터페이스 주소 바인드 + 멀티캐스트 송신 인터페이스 지정 | 구현. `OnvifClient`, `DeviceDiscovery`, `DeviceManageWidget`이 공용 |
 | `PlaybackController` | 파일 열기, 타이머 기반 GUI 스레드 디코드, seek, 속도 | 구현 |
-| `Recorder` | FFmpeg muxer로 패킷 기록 | 컴파일만 됨. 호출 없음 |
+| `RecordManager` / `RecordSession` / `SegmentWriter` | 카메라별 상시 녹화 세션, 디코드 없는 MKV 세그먼트 기록, 인덱스 저장 | 동작 (`vms_engine.exe`). 보존 기간 정리 없음 |
+| `OnvifMetadataParser` | 메타데이터 트랙의 ONVIF XML → `CameraEvent` | 구현. 시험 카메라는 제조사 전용 형식이라 이벤트가 나오지 않음 |
 | `VideoDecoder` | 독립 디코더 | 컴파일만 됨. 호출 없음 |
 
-### Utils Layer
+### 저장소 (libs/device)
 
 | 클래스 | 역할 | 상태 |
 |--------|------|------|
@@ -63,17 +72,21 @@
 
 ```
 main() ─ MainWindow
-          ├─ unique_ptr<CameraManager> ─ unique_ptr<Database>
-          │                           └─ QHash<id, StreamReceiver*>   (카메라당 1개, 소유. deleteLater 로 삭제)
+          ├─ unique_ptr<DeviceRegistry> ─ unique_ptr<Database>
+          ├─ unique_ptr<StreamManager> ── DeviceRegistry* (raw, 레지스트리가 더 오래 산다)
+          │                           ├─ QHash<id, StreamReceiver*>   (카메라당 1개, 소유. deleteLater 로 삭제)
+          │                           └─ unique_ptr<StreamHealthChecker>
           ├─ unique_ptr<OnvifClient>
           └─ QObject 자식 위젯들
-               ├─ CameraTree        ── CameraManager* (raw)
-               ├─ VideoGrid ── VideoWidget[] ── QPointer<StreamReceiver> (CameraManager 소유, 삭제되면 null)
-               ├─ DeviceManageWidget ── CameraManager*, OnvifClient*, DeviceDiscovery(자식)
+               ├─ CameraTree        ── DeviceRegistry*, StreamManager* (raw)
+               ├─ VideoGrid ── VideoWidget[] ── QPointer<StreamReceiver> (StreamManager 소유, 삭제되면 null)
+               ├─ DeviceManageWidget ── DeviceRegistry*, OnvifClient*, DeviceDiscovery(자식)
                └─ PlaybackView ── unique_ptr<PlaybackController>
 ```
 
-UI 위젯은 리시버를 소유하지 않고 `CameraManager::getStreamReceiver(id)`로 얻어 `QPointer`로 참조하며 시그널만 연결한다. `CameraManager`는 리시버를 `deleteLater`로 지우면서 `streamStopped`를 내보내고, `MainWindow`가 이를 받아 그리드 슬롯을 비운다(메인/서브 전환 중에는 슬롯을 유지하고 새 리시버로 교체). 워커 스레드가 끊김(`disconnected`)을 알리면 `CameraManager`가 같은 경로로 정리한다.
+`device_manager.exe`의 `main()`은 같은 `DeviceRegistry`, `StreamManager`(헬스 체크용), `OnvifClient`를 스택에 만들고 `DeviceManageWidget` 하나를 창에 올린다.
+
+UI 위젯은 리시버를 소유하지 않고 `StreamManager::getStreamReceiver(id)`로 얻어 `QPointer`로 참조하며 시그널만 연결한다. `StreamManager`는 리시버를 `deleteLater`로 지우면서 `streamStopped`를 내보내고, `MainWindow`가 이를 받아 그리드 슬롯을 비운다(메인/서브 전환 중에는 슬롯을 유지하고 새 리시버로 교체). 워커 스레드가 끊김(`disconnected`)을 알리면 `StreamManager`가 같은 경로로 정리한다. 카메라가 삭제되면 `DeviceRegistry::cameraRemoved` 를 받은 `StreamManager`가 그 세션을 닫는다.
 
 ## 데이터 흐름
 
@@ -83,7 +96,7 @@ UI 위젯은 리시버를 소유하지 않고 `CameraManager::getStreamReceiver(
 sequenceDiagram
     participant U as 사용자
     participant MW as MainWindow
-    participant CM as CameraManager
+    participant CM as StreamManager
     participant SR as StreamReceiver (QThread)
     participant VW as VideoWidget
 
@@ -136,7 +149,7 @@ Test Connection
   → (800ms 후) GetProfiles → 해상도순 정렬, 메인=최고, 서브=최저
   → (500ms, 1500ms 후) GetStreamUri ×2 → 메인/서브 URL 표시
   → 메인 URL로 미리보기 StreamReceiver 시작
-OK → CameraInfo 반환 → CameraManager::addCamera → DB 저장
+OK → CameraInfo 반환 → DeviceRegistry::addCamera → DB 저장
 ```
 
 지연(`QTimer::singleShot`)은 일부 카메라가 연속 SOAP 요청에 503을 반환하는 문제를 피하기 위한 것이다.

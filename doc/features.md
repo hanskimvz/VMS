@@ -102,8 +102,8 @@ ONVIF 결과가 우선이며, mDNS/UPnP 결과는 ONVIF 검색이 끝난 뒤 중
 
 ### 5.1 RTSP 수신
 
-- FFmpeg `libavformat`, RTSP over TCP 고정.
-- 옵션: `timeout=5s`(소켓 I/O), `max_delay=100ms`, `buffer_size=1MB`, `fflags=nobuffer`. 디먹서가 소비하지 않은 옵션은 경고 로그로 드러난다.
+- FFmpeg `libavformat`. 전송 방식은 시스템 설정(Network / ONVIF)을 따르며 기본은 RTSP over TCP.
+- 옵션: `timeout`(소켓 I/O, 시스템 설정. 기본 5s), `max_delay=100ms`, `buffer_size=1MB`, `fflags=nobuffer`. 디먹서가 소비하지 않은 옵션은 경고 로그로 드러난다.
 - 접속·읽기 중 중단은 FFmpeg interrupt callback으로 즉시 빠져나온다. 스트림이 끊기면 그 스트림을 실패로 표시하고 상태바에 알린 뒤 헬스 체크를 다시 돌린다. 자동 재접속은 없다.
 - 열기 실패 사유(`error` 시그널)는 `open()` 전에 연결되므로 로그와 상태바에 남는다.
 - 인증은 URL에 `user:pass@` 형태로 삽입.
@@ -131,8 +131,31 @@ ONVIF 결과가 우선이며, mDNS/UPnP 결과는 ONVIF 검색이 끝난 뒤 중
 | 카메라 정보 | `%APPDATA%/VMS/VMS/vms.db` (SQLite) |
 | 윈도우 위치·크기, 마지막 레이아웃 | 레지스트리 `HKCU\Software\VMS\VMS` |
 | 로그 | `%APPDATA%/VMS/VMS/vms_debug.log` |
+| 시스템 설정 | `%APPDATA%/VMS/VMS/settings.ini` |
+| VMS 로그인 사용자 | `vms.db` 의 `users` 테이블. 비밀번호는 PBKDF2‑SHA256 해시만 저장 |
 
 다크 테마(Fusion 스타일 + 커스텀 팔레트)가 항상 적용된다.
+
+### 7.1 시스템 설정 (Sys. Settings 탭, `system_settings.exe`)
+
+왼쪽 목록에서 페이지를 고르고 아래의 **Apply** 로 저장, **Reset** 으로 저장 전 변경을 버린다. 사용자 추가·수정·삭제만은 누르는 즉시 DB 에 반영된다.
+
+| 페이지 | 항목 | 반영되는 곳과 시점 |
+|--------|------|--------------------|
+| General | 시스템 이름 | 창 제목. Apply 즉시 |
+| | 언어 (System default / English / 한국어) | 다시 시작한 뒤. `<실행 폴더>/translations/vms_<코드>.qm` 이 있어야 하며 **아직 번역 파일이 없어** 무엇을 골라도 영어로 뜬다 |
+| | 시작할 때 창 최대화 | 다음 실행 |
+| | 정보(버전, 설정 파일·DB·로그 경로), Open Data Folder | 읽기 전용 |
+| Users & Login | 시작할 때 로그인 요구 | 다음 실행. 로그인할 수 있는 관리자가 한 명 이상 있어야 켤 수 있다 |
+| | 사용자(이름, 표시 이름, 역할, 사용 여부, 비밀번호 8자 이상) | 즉시. 로그인을 요구하는 동안 마지막 관리자는 지우거나 끄거나 강등할 수 없다 |
+| Storage | 녹화 폴더, 세그먼트 길이(분) | 엔진을 다음에 시작할 때 (`--storage`/`--segment` 의 기본값) |
+| | 디스크 할당: 녹화 최대 용량(GB), 드라이브에 남길 여유(GB), 한도에 닿으면 가장 오래된 녹화 삭제, 보관 기간(일) | 실행 중인 엔진이 1분 안에. 삭제 옵션이 꺼져 있으면 한도 초과는 엔진 로그의 경고로만 남는다 |
+| | 드라이브 표(전체·여유·사용률), 인덱스된 녹화 합계 | 읽기 전용 |
+| Network / ONVIF | 검색 프로토콜(ONVIF / mDNS / UPnP·SSDP), 검색 시간 | 다음 Start Search |
+| | 카메라 기본 계정 이름, 기본 ONVIF 포트 | 다음에 여는 장치 추가 화면 |
+| | RTSP 전송 방식(TCP/UDP), 접속 타임아웃 | 그 뒤에 여는 스트림(라이브, 헬스 체크, 녹화) |
+
+**역할.** Administrator 는 전부, Operator 와 Viewer 는 Device Manage·Sys. Settings 탭과 카메라 트리의 Edit/Delete 를 쓸 수 없다. Operator 와 Viewer 의 차이는 아직 없다. 로그인을 요구하지 않으면 누구나 전부 쓴다. 로그인은 조작자를 구분하는 장치이지 보안 경계가 아니다: 같은 PC 에서 `settings.ini` 와 `vms.db` 를 직접 고치거나 `system_settings.exe --no-login` 으로 우회할 수 있다.
 
 ## 8. 단축키
 
@@ -146,9 +169,11 @@ ONVIF 결과가 우선이며, mDNS/UPnP 결과는 ONVIF 검색이 끝난 뒤 중
 
 | 항목 | 상태 |
 |------|------|
-| 녹화 | `Recorder` 클래스는 있으나 어디서도 호출되지 않음. `recordings` 테이블도 미사용 |
+| 녹화 | `vms_engine.exe` 가 등록된 카메라 전부를 디코드 없이 MKV 세그먼트로 녹화하고 `recordings` 테이블에 남긴다. VMS.exe 에는 녹화를 보거나 제어하는 화면이 아직 없다. 보존 기간·용량 정리는 시스템 설정의 Storage 값으로 엔진이 한다(7.1). 스케줄 없음 |
+| 카메라 이벤트 | 엔진이 RTSP 메타데이터 트랙을 받아 ONVIF XML 이면 `camera_events` 에 저장. 시험 카메라(NS304HD)는 제조사 전용 형식이라 아직 저장되는 이벤트가 없다 |
 | 녹화 스케줄 (Record Schedule 탭) | 안내 문구만 있는 빈 페이지 |
-| 시스템 설정 (Sys. Settings 탭) | 안내 문구만 있는 빈 페이지 |
+| 한국어 UI | 언어 설정과 번역 파일을 읽는 코드는 있으나 `.ts`/`.qm` 번역 파일이 없다 (`lupdate`/`lrelease` 가 든 qt6-tools 필요) |
+| 역할별 권한 | 관리자/비관리자 구분만 있다 (7.1). Operator 와 Viewer 는 같다 |
 | PTZ 제어 | `OnvifClient::ptzMove`와 `PtzControl` 위젯은 있으나 UI에 배치되지 않음 |
 | 카메라 그룹, 드래그 앤 드롭 배치 | 트리는 DragOnly로 설정만 되어 있고 드롭 처리 없음 |
 | 카메라 트리 검색 상자 | 동작 없음 |

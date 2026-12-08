@@ -8,9 +8,9 @@
 
 | # | 이슈 | 위치 | 설명 |
 |---|------|------|------|
-| R1 | `StreamReceiver::open()`이 호출 스레드에서 블로킹 | `stream_receiver.cpp` `open()`, `camera_manager.cpp` `startStream()` | 타임아웃(5초)과 interrupt callback 으로 상한은 생겼지만 여전히 GUI 스레드에서 접속한다. 레이아웃 전환 시 카메라 수 × 최대 5초 프리즈. "상시 채널 세션" 작업에서 워커로 옮긴다 |
+| R1 | `StreamReceiver::open()`이 호출 스레드에서 블로킹 | `stream_receiver.cpp` `open()`, `stream_manager.cpp` `startStream()` | 타임아웃(5초)과 interrupt callback 으로 상한은 생겼지만 여전히 GUI 스레드에서 접속한다. 레이아웃 전환 시 카메라 수 × 최대 5초 프리즈. "상시 채널 세션" 작업에서 워커로 옮긴다 |
 | R2 | 레이아웃 전환마다 전 채널 RTSP 재접속 | `main_window.cpp` `updateStreamsForLayout()` | 메인↔서브 전환을 위해 모든 세션을 끊고 다시 연다. 그리드 슬롯은 유지되도록 고쳤지만 재접속 자체는 남아 있다. 카메라 세션 한도(503) 유발 가능 |
-| R3 | 자동 재접속 없음 | `camera_manager.cpp` | 끊김은 감지해 해당 스트림을 Failed 로 표시하고 상태바에 알리지만 라이브 뷰는 다시 붙지 않는다 (헬스 체크만 재실행) |
+| R3 | 자동 재접속 없음 | `stream_manager.cpp` | 끊김은 감지해 해당 스트림을 Failed 로 표시하고 상태바에 알리지만 라이브 뷰는 다시 붙지 않는다 (헬스 체크만 재실행) |
 | R4 | 스케일링이 GUI 스레드 | `video_widget.cpp` `updateDisplay()` | 위젯당 33ms마다 `SmoothTransformation`. 16채널에서 UI 반응성 저하. 리시버 스레드에서 목표 크기로 `sws_scale` 하거나 GPU 렌더링으로 |
 | R5 | DB 비밀번호 평문 | `database.cpp` | 개인용이면 감수 가능. 제품화 시 DPAPI 등 검토 |
 | R6 | 게이트웨이 미조회 | `onvif_client.cpp`, `network_settings_dialog.cpp` | `GetNetworkDefaultGateway` 응답을 처리하지 않아 게이트웨이 칸이 항상 빈다 (DHCP 주소 표시는 고침) |
@@ -22,7 +22,7 @@
 
 | 클래스/함수 | 상태 |
 |-------------|------|
-| `Recorder` | 어디서도 인스턴스화되지 않음. `writePacket` 구조는 remux 녹화에 재사용 가능 |
+| `Recorder` | 2026‑12‑06 삭제. `libs/record` 의 `RecordSession` + `SegmentWriter` 가 대신한다 |
 | `VideoDecoder` | 미사용. `StreamReceiver`가 자체 디코드 |
 | `PtzControl` | 미사용. `MainWindow`에 배치되지 않음 |
 | `Database::saveRecording` 등 recordings 관련 | 호출 없음 |
