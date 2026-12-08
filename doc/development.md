@@ -21,7 +21,7 @@ MSYS2 MinGW64 셸에서:
 
 ```bash
 pacman -Syu
-pacman -S mingw-w64-x86_64-{gcc,cmake,ninja,qt6-base,qt6-tools,ffmpeg,sqlite3}
+pacman -S mingw-w64-x86_64-{gcc,cmake,ninja,qt6-base,qt6-tools,qt6-declarative,qt6-translations,ffmpeg,sqlite3}
 ```
 
 FFmpeg는 `pkg-config`로 찾는다. MinGW64 셸이 아니면 `PKG_CONFIG_PATH`에 `C:/msys64/mingw64/lib/pkgconfig`가 있어야 한다.
@@ -136,6 +136,25 @@ connect(m_deviceRegistry, &DeviceRegistry::cameraAdded,
 ### 4.6 로깅
 
 `qDebug/qWarning/qCritical`만 쓴다. `installAppLog()`(libs/common)가 설치한 핸들러가 stderr와 `%APPDATA%/VMS/VMS/vms_debug.log`(device_manager.exe 는 `device_manager_debug.log`)로 보내며 뮤텍스로 직렬화되어 있어 워커 스레드에서 불러도 된다. 비밀번호가 포함된 URL이나 SOAP 본문을 로그에 남기지 않는다.
+
+### 4.7 번역 (i18n)
+
+지원 언어는 영어(소스 문자열), 한국어, 중국어 간체다. Qt Linguist 방식을 쓴다.
+
+- 화면에 보이는 글은 영어로 쓰고 `tr("...")`로 감싼다. `QObject`가 아닌 곳(`main.cpp`)에서는 `QObject::tr`. 값이 들어가는 자리는 문자열을 이어 붙이지 말고 `%1`을 쓴다(언어마다 어순이 다르다).
+- 번역 원본은 `translations/vms_ko.ts`, `translations/vms_zh_CN.ts`(XML, git 에 올린다). `.qm`은 빌드 산출물이다.
+- 문자열을 추가하거나 고친 뒤:
+
+```bash
+cmake --build build --target update_translations   # lupdate: 소스에서 다시 뽑아 .ts 갱신
+#   새 문자열은 <translation type="unfinished"></translation> 로 들어온다.
+#   .ts 를 직접 고치거나 linguist translations/vms_ko.ts 로 번역하고 type="unfinished" 를 지운다.
+cmake --build build                                # lrelease: build/translations/*.qm 생성 (기본 빌드에 포함)
+```
+
+- 번역하지 않은 문자열은 영어로 뜬다. `lrelease` 출력의 "Ignored N untranslated"로 남은 수를 확인한다.
+- 실행 파일은 `<실행 폴더>/translations/`에서 `.qm`을 읽는다(`installAppLanguage()`, libs/common). 언어는 Sys. Settings > General 에서 고르고 다시 시작한다. 손으로 시험하려면 `settings.ini`의 `[app]`에 `language=zh`(또는 `ko`, `en`, `system`).
+- 언어를 추가하려면: 최상위 `CMakeLists.txt`의 `VMS_TS_FILES`, `app_language.cpp`의 코드→로캘 대응, `AppSettings::language()`가 받는 코드, `GeneralSettingsPage`의 콤보, `deploy.bat`의 `qtbase_*.qm` 목록.
 
 ## 5. FFmpeg 패턴
 

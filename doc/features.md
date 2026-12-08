@@ -143,7 +143,7 @@ ONVIF 결과가 우선이며, mDNS/UPnP 결과는 ONVIF 검색이 끝난 뒤 중
 | 페이지 | 항목 | 반영되는 곳과 시점 |
 |--------|------|--------------------|
 | General | 시스템 이름 | 창 제목. Apply 즉시 |
-| | 언어 (System default / English / 한국어) | 다시 시작한 뒤. `<실행 폴더>/translations/vms_<코드>.qm` 이 있어야 하며 **아직 번역 파일이 없어** 무엇을 골라도 영어로 뜬다 |
+| | 언어 (System default / English / 한국어 / 简体中文) | 다시 시작한 뒤. System default 는 OS 언어가 한국어·중국어면 그 언어, 아니면 영어. 번역은 `<실행 폴더>/translations/vms_ko.qm`, `vms_zh_CN.qm` 에서 읽는다 |
 | | 시작할 때 창 최대화 | 다음 실행 |
 | | 정보(버전, 설정 파일·DB·로그 경로), Open Data Folder | 읽기 전용 |
 | Users & Login | 시작할 때 로그인 요구 | 다음 실행. 로그인할 수 있는 관리자가 한 명 이상 있어야 켤 수 있다 |
@@ -172,7 +172,7 @@ ONVIF 결과가 우선이며, mDNS/UPnP 결과는 ONVIF 검색이 끝난 뒤 중
 | 녹화 | `vms_engine.exe` 가 등록된 카메라 전부를 디코드 없이 MKV 세그먼트로 녹화하고 `recordings` 테이블에 남긴다. VMS.exe 에는 녹화를 보거나 제어하는 화면이 아직 없다. 보존 기간·용량 정리는 시스템 설정의 Storage 값으로 엔진이 한다(7.1). 스케줄 없음 |
 | 카메라 이벤트 | 엔진이 RTSP 메타데이터 트랙을 받아 ONVIF XML 이면 `camera_events` 에 저장. 시험 카메라(NS304HD)는 제조사 전용 형식이라 아직 저장되는 이벤트가 없다 |
 | 녹화 스케줄 (Record Schedule 탭) | 안내 문구만 있는 빈 페이지 |
-| 한국어 UI | 언어 설정과 번역 파일을 읽는 코드는 있으나 `.ts`/`.qm` 번역 파일이 없다 (`lupdate`/`lrelease` 가 든 qt6-tools 필요) |
+| 번역되지 않는 글 | 창 제목, 스트림·검색 모듈이 내는 오류 문구(`emit error("...")`), 엔진 로그는 영어 그대로다. 언어 변경은 다시 시작해야 반영된다 |
 | 역할별 권한 | 관리자/비관리자 구분만 있다 (7.1). Operator 와 Viewer 는 같다 |
 | PTZ 제어 | `OnvifClient::ptzMove`와 `PtzControl` 위젯은 있으나 UI에 배치되지 않음 |
 | 카메라 그룹, 드래그 앤 드롭 배치 | 트리는 DragOnly로 설정만 되어 있고 드롭 처리 없음 |

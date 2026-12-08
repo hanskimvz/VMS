@@ -5,10 +5,11 @@
 
 namespace {
 
-const char kSystemName[]      = "general/systemName";
-const char kLanguage[]        = "general/language";
-const char kStartMaximized[]  = "general/startMaximized";
-const char kRequireLogin[]    = "general/requireLogin";
+// 그룹 이름으로 "general" 은 쓰지 않는다. Qt 의 INI 형식에서 [General] 은 그룹 없는 키의 자리라 [%General] 로 기록되어 손으로 고치기 헷갈린다.
+const char kSystemName[]      = "app/systemName";
+const char kLanguage[]        = "app/language";
+const char kStartMaximized[]  = "app/startMaximized";
+const char kRequireLogin[]    = "app/requireLogin";
 
 const char kStorageRoot[]     = "storage/root";
 const char kSegmentSeconds[]  = "storage/segmentSeconds";
@@ -57,7 +58,7 @@ void AppSettings::setSystemName(const QString& name) {
 
 QString AppSettings::language() const {
     const QString code = m_settings.value(kLanguage, "system").toString();
-    return (code == "en" || code == "ko") ? code : QStringLiteral("system");
+    return (code == "en" || code == "ko" || code == "zh") ? code : QStringLiteral("system");
 }
 
 void AppSettings::setLanguage(const QString& code) {

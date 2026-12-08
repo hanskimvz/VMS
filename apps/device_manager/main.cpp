@@ -9,6 +9,7 @@
 #include <QMessageBox>
 #include <QStatusBar>
 
+#include "app_language.h"
 #include "app_log.h"
 #include "app_theme.h"
 #include "device_manage_widget.h"
@@ -33,6 +34,7 @@ int main(int argc, char* argv[]) {
     avformat_network_init();   // 미리보기와 스트림 헬스 체크가 RTSP 를 연다.
 
     QApplication app(argc, argv);
+    installAppLanguage();   // 시스템 설정(General)의 언어
     applyDarkTheme();
 
     int result;

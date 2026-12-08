@@ -21,7 +21,7 @@ public:
     // --- General ---
     QString systemName() const;            // 창 제목에 붙는 이 시스템(현장)의 이름
     void setSystemName(const QString& name);
-    QString language() const;              // "system", "en", "ko"
+    QString language() const;              // "system", "en", "ko", "zh"
     void setLanguage(const QString& code);
     bool startMaximized() const;
     void setStartMaximized(bool on);

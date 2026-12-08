@@ -39,7 +39,9 @@ GeneralSettingsPage::GeneralSettingsPage(QWidget* parent)
     m_languageCombo = new QComboBox(systemGroup);
     m_languageCombo->addItem(tr("System default"), "system");
     m_languageCombo->addItem("English", "en");
+    // 언어 이름은 그 언어로 적는다(번역하지 않는다). 지금 화면이 읽을 수 없는 언어여도 자기 언어를 찾을 수 있다.
     m_languageCombo->addItem(QString::fromUtf8("한국어"), "ko");
+    m_languageCombo->addItem(QString::fromUtf8("简体中文"), "zh");
     systemForm->addRow(tr("Language:"), m_languageCombo);
 
     m_languageHint = createHint(QString(), systemGroup);

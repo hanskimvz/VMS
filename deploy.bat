@@ -52,6 +52,18 @@ if exist "%BUILD_DIR%\system_settings.exe" copy "%BUILD_DIR%\system_settings.exe
 :: 엔진 (화면 없이 녹화와 카메라 이벤트 저장)
 if exist "%BUILD_DIR%\vms_engine.exe" copy "%BUILD_DIR%\vms_engine.exe" "%DEPLOY_DIR%\" >nul
 
+:: 번역 파일 (한국어, 중국어). 실행 파일은 <실행 폴더>\translations\vms_*.qm 을 읽는다.
+:: qtbase_*.qm 은 Qt 표준 대화상자 버튼(OK/Cancel 등)의 번역이다 (pacman 패키지 qt6-translations).
+if exist "%BUILD_DIR%\translations\*.qm" (
+    mkdir "%DEPLOY_DIR%\translations"
+    copy "%BUILD_DIR%\translations\*.qm" "%DEPLOY_DIR%\translations\" >nul
+    for %%f in (qtbase_ko.qm qtbase_zh_CN.qm) do (
+        if exist "%MINGW_BIN%\..\share\qt6\translations\%%f" copy "%MINGW_BIN%\..\share\qt6\translations\%%f" "%DEPLOY_DIR%\translations\" >nul
+    )
+) else (
+    echo [WARNING] 번역 파일이 없습니다. qt6-tools 를 설치하고 다시 빌드하세요. 영어로만 표시됩니다.
+)
+
 :: windeployqt 실행
 echo [3/6] Qt 의존성 복사 (windeployqt)...
 "%WINDEPLOYQT%" --release --no-translations --no-system-d3d-compiler --no-opengl-sw "%DEPLOY_DIR%\%EXE_NAME%"
