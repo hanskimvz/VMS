@@ -2,6 +2,8 @@
 
 작성일: 2026‑12‑06 · 상태: v0.2. D1(엔진 분리), D2(라이브 경로) 확정, 엔진 뼈대 구현. 남은 미결정 항목은 4절.
 
+> **2026‑12‑10 알림:** 엔진 중심 구조로 바꾸는 설계안이 [engine-architecture.md](engine-architecture.md)에 있다. 그 문서가 아래의 D2(라이브 직접 접속), D4(웹 분리), D5(로컬 API)와 "저장소 읽기" 항목을 대체한다. 이 문서의 해당 부분은 구현이 진행되면 갱신한다.
+
 이 문서는 제품을 이루는 **프로세스, 모듈, 화면, 저장소**를 가장 높은 곳에서 본 지도다. 지금 있는 것과 앞으로 만들 것을 함께 싣고, 항목마다 `구현` / `일부` / `계획`으로 표시한다.
 
 - 지금 코드의 클래스 단위 구조는 [architecture.md](architecture.md)를 본다.
@@ -80,8 +82,8 @@ flowchart LR
 | `record` | 메인 스트림을 디코드 없이 세그먼트 파일(MKV)로 저장, 세그먼트 인덱스, 메타데이터 트랙 분리, 자동 재접속 (`RecordManager`, `RecordSession`, `SegmentWriter`) | 엔진 | `일부` 보존 기간 정리, 디스크 부족 처리, 녹화 대상 선택(스케줄) 없음 |
 | `playback` | (채널, 시각)으로 세그먼트를 찾아 재생, 탐색, 배속 | VMS | `일부` 파일 직접 열기만. 지금은 `stream`과 `apps/vms`에 흩어져 있음 |
 | `event` | 카메라 이벤트 해석 (`OnvifMetadataParser`). 이후 시스템 이벤트와 규칙에 따른 동작 (3.1절) | 엔진 | `일부` ONVIF XML 파서만 있음 |
-| `analysis` | 주기 캡처, 분석 대기열, Analyzer 호출, 메타데이터 저장 | 엔진 | `계획` |
-| `search` | 질의 해석, 하이브리드 검색, 결과 묶기 | 엔진 | `계획` |
+| `analysis` | 주기 캡처, 분석 대기열, Analyzer 호출, 메타데이터 저장 | 엔진 | `일부` 주기 캡처(`libs/analysis`의 `CaptureScheduler`, `analysis.db`의 `captures`, `GET /captures`)와 Analyzer 호출·결과 저장(`AnalysisQueue`, `objects` 표)까지. 실제 Analyzer 가 없어 가짜(`tools/fake_analyzer.py`)로만 확인. 검색은 계획 |
+| `search` | 질의 해석, 하이브리드 검색, 결과 묶기 | 엔진 | `일부` 조건 검색(`POST /search`), 자연어 질의(`POST /search/query`, 해석은 Analyzer의 `/v1/parse_query`: 지금은 가짜), VMS.exe의 AI 검색 탭. 하이브리드 검색(FTS·벡터)과 재검증은 계획 |
 | `engine_api` | 엔진의 로컬 API 서버와, 그것을 부르는 클라이언트 | 엔진(서버), VMS·웹(클라이언트) | `계획` |
 | `ui_common` | 영상 위젯, 테마 | VMS | `구현` |
 | `device_ui` | 장치 관리 화면 | VMS | `구현` |
@@ -98,7 +100,7 @@ flowchart LR
 | 수집 | RTSP 메타데이터 트랙의 페이로드를 그대로 받는다 | `구현` |
 | 해석 | ONVIF 표준(`vnd.onvif.metadata`, XML)의 NotificationMessage → `CameraEvent` | `구현` 실제 카메라로는 미검증 |
 | 해석 | 제조사 전용 형식 | `계획` 아래 참고 |
-| 저장 | `vms.db`의 `camera_events` 테이블(카메라, PC 수신 시각, 카메라 시각, topic, source, data). 재생 타임라인의 마커와 이벤트 목록의 원천 | `구현` |
+| 저장 | `index.db`의 `camera_events` 테이블(정수 키, 카메라, PC 수신 시각·카메라 시각(UTC 밀리초 정수), topic, source, data). 재생 타임라인의 마커와 이벤트 목록의 원천 | `구현` |
 | 동작 | 규칙에 따라 화면 알림(VMS.exe, 웹), 이벤트 구간 녹화 보호 등 | `계획` |
 
 **확인된 사실 (2026‑12‑06, 등록된 NS304HD 카메라):** 메타데이터 트랙이 ONVIF XML이 아니라 제조사 전용 바이너리(`a=rtpmap:97 vnd.stcam.vca-meta/1000`, 페이로드가 `" ACV"`로 시작)다. 프레임마다 영상 분석(VCA) 결과가 오는 것으로 보이며, 형식 문서가 있어야 이벤트로 바꿀 수 있다. `vms_engine.exe --dump-metadata`가 원본을 세그먼트 옆 `.meta` 파일로 남기므로 그것으로 분석한다. 대안은 ① 제조사 형식 파서를 `libs/event`에 추가 ② 카메라가 ONVIF 이벤트 서비스(PullPoint, HTTP)를 지원하면 그쪽으로 받기. 어느 쪽이든 결과는 같은 `CameraEvent`로 모은다.

@@ -1,7 +1,8 @@
 #include "camera_tree.h"
 #include <QMimeData>
 #include "video_widget.h"
-#include "device_registry.h"
+#include "camera_editor.h"
+#include "remote_device_registry.h"
 #include "stream_manager.h"
 #include "camera.h"
 
@@ -9,6 +10,7 @@
 #include <QMenu>
 #include <QContextMenuEvent>
 #include <QMessageBox>
+#include <QInputDialog>
 #include <QPainter>
 #include <QThreadPool>
 #include <QRunnable>
@@ -72,29 +74,65 @@ void CameraTree::setupUi() {
         "} "
     );
     
-    m_defaultGroupItem = new QTreeWidgetItem(this);
-    m_defaultGroupItem->setText(0, tr("Default"));
-    m_defaultGroupItem->setExpanded(true);
-    
-    QFont groupFont = m_defaultGroupItem->font(0);
-    groupFont.setBold(true);
-    m_defaultGroupItem->setFont(0, groupFont);
-    m_defaultGroupItem->setForeground(0, QColor("#e0e0e0"));
+    // 접고 편 것을 기억해 두었다가 다시 그릴 때 그대로 둔다.
+    connect(this, &QTreeWidget::itemCollapsed, this, [this](QTreeWidgetItem* item) {
+        if (m_groupItems.contains(item) && m_filter.isEmpty()) {
+            m_collapsedGroups.insert(item->data(0, GroupRole).toString());
+        }
+    });
+    connect(this, &QTreeWidget::itemExpanded, this, [this](QTreeWidgetItem* item) {
+        if (m_groupItems.contains(item) && m_filter.isEmpty()) {
+            m_collapsedGroups.remove(item->data(0, GroupRole).toString());
+        }
+    });
+
+    addGroupItem(QString());
+    applyFilter();
 }
 
-void CameraTree::setManagers(DeviceRegistry* registry, StreamManager* streams) {
-    m_registry = registry;
+QTreeWidgetItem* CameraTree::addGroupItem(const QString& group) {
+    QTreeWidgetItem* item = new QTreeWidgetItem(this);
+    item->setData(0, GroupRole, group);
+    QFont groupFont = item->font(0);
+    groupFont.setBold(true);
+    item->setFont(0, groupFont);
+    item->setForeground(0, QColor("#e0e0e0"));
+    item->setFlags(item->flags() & ~Qt::ItemIsDragEnabled);
+    m_groupItems.append(item);
+    return item;
+}
+
+QStringList CameraTree::groupNames() const {
+    QStringList names;
+    if (m_registry) {
+        const QList<CameraInfo> cameras = m_registry->getAllCameras();
+        for (const CameraInfo& camera : cameras) {
+            if (!camera.group.isEmpty() && !names.contains(camera.group)) {
+                names << camera.group;
+            }
+        }
+    }
+    names.sort(Qt::CaseInsensitive);
+    return names;
+}
+
+void CameraTree::setManagers(RemoteDeviceRegistry* cameras, CameraEditor* editor, StreamManager* streams) {
+    m_registry = cameras;
+    m_cameraEditor = editor;
     m_streams = streams;
     
     if (m_registry) {
-        connect(m_registry, &DeviceRegistry::cameraStatusChanged,
+        connect(m_registry, &RemoteDeviceRegistry::cameraStatusChanged,
                 this, &CameraTree::onCameraStatusChanged);
-        connect(m_registry, &DeviceRegistry::cameraAdded,
+        connect(m_registry, &RemoteDeviceRegistry::cameraAdded,
                 this, &CameraTree::refreshCameras);
-        connect(m_registry, &DeviceRegistry::cameraRemoved,
+        connect(m_registry, &RemoteDeviceRegistry::cameraRemoved,
                 this, &CameraTree::refreshCameras);
-        connect(m_registry, &DeviceRegistry::cameraUpdated,
+        connect(m_registry, &RemoteDeviceRegistry::cameraUpdated,
                 this, &CameraTree::refreshCameras);
+        // 엔진에 (다시) 붙어 목록을 받은 직후에는 도달 여부도 바로 다시 확인한다.
+        connect(m_registry, &RemoteDeviceRegistry::loaded,
+                this, &CameraTree::checkCameraStatus);
     }
     
     refreshCameras();
@@ -103,22 +141,81 @@ void CameraTree::setManagers(DeviceRegistry* registry, StreamManager* streams) {
 }
 
 void CameraTree::refreshCameras() {
-    while (m_defaultGroupItem->childCount() > 0) {
-        delete m_defaultGroupItem->takeChild(0);
+    // 그룹은 카메라가 가진 이름에서 나온다 (CameraInfo::group). 통째로 다시 만들고 선택만 되살린다.
+    const QString selectedId = getSelectedCameraId();
+    {
+        const QSignalBlocker blocker(this);     // 다시 그리는 동안의 접힘·선택 시그널은 사용자가 한 일이 아니다
+        clear();
+        m_groupItems.clear();
+        m_cameraItems.clear();
+
+        QTreeWidgetItem* defaultItem = addGroupItem(QString());
+        QHash<QString, QTreeWidgetItem*> byName;
+        const QStringList names = groupNames();
+        for (const QString& name : names) {
+            byName.insert(name, addGroupItem(name));
+        }
+        if (m_registry) {
+            const QList<CameraInfo> cameras = m_registry->getAllCameras();
+            for (const CameraInfo& camera : cameras) {
+                addCameraItem(camera, byName.value(camera.group, defaultItem));
+            }
+        }
+        // 없어진 그룹의 접힘 기억은 버린다 (같은 이름의 그룹이 다시 생기면 펴진 채로 시작한다).
+        m_collapsedGroups.removeIf([&byName](const QString& name) { return !name.isEmpty() && !byName.contains(name); });
+        applyFilter();
+        if (QTreeWidgetItem* item = m_cameraItems.value(selectedId)) {
+            if (!item->isHidden()) {
+                item->setSelected(true);
+            }
+        }
     }
-    m_cameraItems.clear();
-    
-    if (!m_registry) {
-        return;
+}
+
+void CameraTree::setFilter(const QString& text) {
+    const QString filter = text.trimmed();
+    if (filter != m_filter) {
+        m_filter = filter;
+        applyFilter();
     }
-    
-    QList<CameraInfo> cameras = m_registry->getAllCameras();
-    
-    for (const CameraInfo& camera : cameras) {
-        addCameraItem(camera);
+}
+
+// 걸러진 카메라는 숨기기만 한다 (항목은 남는다: 상태 갱신과 선택이 그대로 동작한다).
+// 그룹 줄에는 "이름 (대수)" 또는 거르는 동안 "이름 (전체 중 보이는 대수)"가 나온다. 거르는 동안에는 맞는 카메라가
+// 없는 그룹을 숨기고 나머지는 편다. 기본 그룹은 카메라가 없고 다른 그룹이 있으면 숨긴다.
+void CameraTree::applyFilter() {
+    const QSignalBlocker blocker(this);
+    for (QTreeWidgetItem* groupItem : std::as_const(m_groupItems)) {
+        const QString group = groupItem->data(0, GroupRole).toString();
+        const QString title = group.isEmpty() ? tr("camera_tree.default_group") : group;
+        // 그룹 이름이 맞으면 그 그룹의 카메라는 모두 보인다.
+        const bool groupMatches = !group.isEmpty() && group.contains(m_filter, Qt::CaseInsensitive);
+        const int total = groupItem->childCount();
+        int shown = 0;
+        for (int i = 0; i < total; ++i) {
+            QTreeWidgetItem* item = groupItem->child(i);
+            bool match = m_filter.isEmpty() || groupMatches || item->text(0).contains(m_filter, Qt::CaseInsensitive);
+            if (!match && m_registry) {
+                match = m_registry->getCamera(item->data(0, Qt::UserRole).toString()).ip.contains(m_filter, Qt::CaseInsensitive);
+            }
+            item->setHidden(!match);
+            if (match) {
+                ++shown;
+            } else if (item->isSelected()) {
+                item->setSelected(false);
+            }
+        }
+        // 여러 값을 한 번에 넣는 arg: 그룹 이름에 %2 같은 글자가 있어도 다시 바뀌지 않는다.
+        if (m_filter.isEmpty()) {
+            groupItem->setText(0, tr("camera_tree.group_count").arg(title, QString::number(total)));
+            groupItem->setHidden(total == 0 && m_groupItems.size() > 1);
+            groupItem->setExpanded(!m_collapsedGroups.contains(group));
+        } else {
+            groupItem->setText(0, tr("camera_tree.group_filtered").arg(title, QString::number(shown), QString::number(total)));
+            groupItem->setHidden(shown == 0 && m_groupItems.size() > 1);
+            groupItem->setExpanded(true);
+        }
     }
-    
-    m_defaultGroupItem->setText(0, tr("Default (%1)").arg(m_defaultGroupItem->childCount()));
 }
 
 QIcon CameraTree::createStatusIcon(bool isOnline) const {
@@ -144,15 +241,15 @@ QIcon CameraTree::createStatusIcon(bool isOnline) const {
     return QIcon(pixmap);
 }
 
-void CameraTree::addCameraItem(const CameraInfo& camera) {
+void CameraTree::addCameraItem(const CameraInfo& camera, QTreeWidgetItem* groupItem) {
     QTreeWidgetItem* item = new QTreeWidgetItem();
     item->setText(0, camera.name);
     item->setData(0, Qt::UserRole, camera.id);
     item->setToolTip(0, QString("%1\nIP: %2\nStatus: %3")
         .arg(camera.name)
         .arg(camera.ip)
-        .arg(camera.status == CameraStatus::Online ? tr("Online") :
-             camera.status == CameraStatus::Offline ? tr("Offline") : tr("Checking...")));
+        .arg(camera.status == CameraStatus::Online ? tr("common.online") :
+             camera.status == CameraStatus::Offline ? tr("common.offline") : tr("common.checking")));
     
     // 아이콘은 "도달 가능"(30초 TCP 핑) 여부다. 스트리밍 여부(CameraStatus)와는 별개이므로
     // 이미 핑으로 알아낸 값이 있으면 그것을 유지한다.
@@ -160,7 +257,7 @@ void CameraTree::addCameraItem(const CameraInfo& camera) {
     m_cameraStatusCache[camera.id] = isOnline;
     item->setIcon(0, createStatusIcon(isOnline));
     
-    m_defaultGroupItem->addChild(item);
+    groupItem->addChild(item);
     m_cameraItems.insert(camera.id, item);
 }
 
@@ -221,7 +318,7 @@ void CameraTree::updateCameraStatus(const QString& cameraId, bool isOnline) {
         item->setToolTip(0, QString("%1\nIP: %2\nStatus: %3")
             .arg(camera.name)
             .arg(camera.ip)
-            .arg(isOnline ? tr("Online") : tr("Offline")));
+            .arg(isOnline ? tr("common.online") : tr("common.offline")));
     }
 }
 
@@ -248,32 +345,65 @@ void CameraTree::contextMenuEvent(QContextMenuEvent* event) {
         return;
     }
     
-    QString cameraId = item->data(0, Qt::UserRole).toString();
-    if (cameraId.isEmpty()) {
-        return;
-    }
-    
     QMenu menu(this);
     menu.setStyleSheet(
         "QMenu { background-color: #2d2d30; border: 1px solid #3f3f46; color: #cccccc; } "
         "QMenu::item:selected { background-color: #094771; } "
         "QMenu::separator { background-color: #3f3f46; height: 1px; margin: 4px 10px; }"
     );
+
+    QString cameraId = item->data(0, Qt::UserRole).toString();
+    if (cameraId.isEmpty()) {
+        // 그룹 줄: 라이브에 표시, 이름 바꾸기 (기본 그룹은 이름이 없어 바꿀 수 없다).
+        if (!m_groupItems.contains(item)) {
+            return;
+        }
+        m_menuGroup = item->data(0, GroupRole).toString();
+        const QString group = m_menuGroup;
+        QAction* liveAction = menu.addAction(tr("camera_tree.show_group_live"), this, [this, group]() { emit groupLiveRequested(group); });
+        liveAction->setEnabled(item->childCount() > 0);
+        if (!m_menuGroup.isEmpty() && m_deviceEditingAllowed) {
+            menu.addSeparator();
+            menu.addAction(tr("camera_tree.rename_group"), this, &CameraTree::onRenameGroup);
+        }
+        menu.exec(event->globalPos());
+        return;
+    }
     
     // 메뉴는 실제 스트리밍 여부로 결정한다. 핑 결과(도달 가능)와 혼동하면
     // 재생 중이 아닌 카메라에 "Stop Stream" 이 뜬다.
     bool isStreaming = m_streams && m_streams->getStreamReceiver(cameraId) != nullptr;
 
     if (isStreaming) {
-        menu.addAction(tr("Stop Stream"), this, &CameraTree::onStopStream);
+        menu.addAction(tr("camera_tree.stop_stream"), this, &CameraTree::onStopStream);
     } else {
-        menu.addAction(tr("Start Stream"), this, &CameraTree::onStartStream);
+        menu.addAction(tr("camera_tree.start_stream"), this, &CameraTree::onStartStream);
     }
     
     if (m_deviceEditingAllowed) {
         menu.addSeparator();
-        menu.addAction(tr("Edit..."), this, &CameraTree::onEditCamera);
-        menu.addAction(tr("Delete"), this, &CameraTree::onDeleteCamera);
+        // 그룹 옮기기: 기본, 있는 그룹들(지금 그룹에 체크), 새 그룹.
+        const QString current = m_registry ? m_registry->getCamera(cameraId).group : QString();
+        QMenu* groupMenu = menu.addMenu(tr("camera_tree.move_to_group"));
+        QStringList targets = groupNames();
+        targets.prepend(QString());
+        for (const QString& group : std::as_const(targets)) {
+            // 메뉴 글자의 & 는 단축키 표시로 읽힌다.
+            QAction* action = groupMenu->addAction(group.isEmpty() ? tr("camera_tree.default_group")
+                                                                   : QString(group).replace("&", "&&"));
+            action->setCheckable(true);
+            action->setChecked(group == current);
+            connect(action, &QAction::triggered, this, [this, cameraId, group]() { moveToGroup(cameraId, group); });
+        }
+        groupMenu->addSeparator();
+        groupMenu->addAction(tr("camera_tree.new_group"), this, [this, cameraId]() {
+            const QString name = askGroupName(tr("camera_tree.new_group_title"), QString());
+            if (!name.isEmpty()) {
+                moveToGroup(cameraId, name);
+            }
+        });
+        menu.addAction(tr("common.edit"), this, &CameraTree::onEditCamera);
+        menu.addAction(tr("common.delete"), this, &CameraTree::onDeleteCamera);
     }
     
     menu.exec(event->globalPos());
@@ -327,6 +457,52 @@ void CameraTree::onStopStream() {
     }
 }
 
+QString CameraTree::askGroupName(const QString& title, const QString& initial) {
+    QInputDialog dialog(this);
+    dialog.setWindowTitle(title);
+    dialog.setLabelText(tr("camera_tree.group_name_prompt"));
+    dialog.setTextValue(initial);
+    if (dialog.exec() != QDialog::Accepted) {
+        return QString();
+    }
+    return dialog.textValue().simplified().left(CameraInfo::kMaxGroupLength);
+}
+
+void CameraTree::moveToGroup(const QString& cameraId, const QString& group) {
+    if (!m_registry || !m_cameraEditor || !m_registry->contains(cameraId)) {
+        return;
+    }
+    CameraInfo camera = m_registry->getCamera(cameraId);
+    if (camera.group == group) {
+        return;
+    }
+    qInfo() << "Camera tree: moving" << camera.name << "from group" << camera.group << "to" << group;
+    camera.group = group;
+    m_cameraEditor->updateCamera(camera);     // 비밀번호는 비어 있다: 엔진은 저장된 것을 그대로 둔다
+}
+
+// 그룹은 카메라가 가진 이름일 뿐이므로, 이름을 바꾸는 것은 그 그룹의 카메라를 하나씩 고치는 것이다.
+// 이미 있는 이름으로 바꾸면 두 그룹이 합쳐진다.
+void CameraTree::onRenameGroup() {
+    const QString from = m_menuGroup;
+    if (from.isEmpty() || !m_registry) {
+        return;
+    }
+    const QString to = askGroupName(tr("camera_tree.rename_group"), from);
+    if (to.isEmpty() || to == from) {
+        return;
+    }
+    if (m_collapsedGroups.remove(from)) {
+        m_collapsedGroups.insert(to);
+    }
+    const QList<CameraInfo> cameras = m_registry->getAllCameras();
+    for (const CameraInfo& camera : cameras) {
+        if (camera.group == from) {
+            moveToGroup(camera.id, to);
+        }
+    }
+}
+
 void CameraTree::onEditCamera() {
     QString cameraId = getSelectedCameraId();
     if (!cameraId.isEmpty()) {
@@ -343,12 +519,12 @@ void CameraTree::onDeleteCamera() {
     CameraInfo camera = m_registry->getCamera(cameraId);
     
     QMessageBox::StandardButton reply = QMessageBox::question(
-        this, tr("Delete Camera"),
-        tr("Are you sure you want to delete camera '%1'?").arg(camera.name),
+        this, tr("camera_tree.delete_camera"),
+        tr("camera_tree.confirm_delete_camera").arg(camera.name),
         QMessageBox::Yes | QMessageBox::No
     );
     
-    if (reply == QMessageBox::Yes) {
-        m_registry->removeCamera(cameraId);
+    if (reply == QMessageBox::Yes && m_cameraEditor) {
+        m_cameraEditor->removeCamera(cameraId);
     }
 }

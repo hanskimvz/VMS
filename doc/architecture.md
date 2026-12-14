@@ -13,7 +13,8 @@
 |------|------|------|------|
 | `vms_common` | `libs/common` | 로그 핸들러(`installAppLog`), 시스템 설정(`AppSettings`, settings.ini), 언어(`installAppLanguage`) | Qt Core |
 | `vms_device` | `libs/device` | `DeviceRegistry`, `Database`, `CameraInfo`, `OnvifClient`, `DeviceDiscovery`, `local_interfaces` | Qt Core/Network/Sql. **FFmpeg·Widgets 없음** |
-| `vms_stream` | `libs/stream` | `StreamManager`, `StreamReceiver`, `StreamHealthChecker`, `PlaybackController`, `Recorder`, `VideoDecoder` | `vms_device`, Qt Gui, FFmpeg |
+| `vms_stream_probe` | `libs/stream_probe` | `StreamHealthChecker` (엔진과 `vms_stream`이 함께 쓴다) | `vms_common`, Qt Core, FFmpeg |
+| `vms_stream` | `libs/stream` | `StreamManager`, `StreamReceiver`, `PlaybackController`, `VideoDecoder` | `vms_device`, `vms_stream_probe`, Qt Gui, FFmpeg |
 | `vms_ui_common` | `libs/ui_common` | `VideoWidget`, `applyDarkTheme()` | `vms_stream`, Qt Widgets |
 | `vms_device_ui` | `libs/device_ui` | `DeviceManageWidget`, `AddCameraDialog`, `NetworkSettingsDialog` | `vms_device`, `vms_stream`(미리보기), `vms_ui_common` |
 | `VMS.exe` | `apps/vms` | `MainWindow`, `VideoGrid`, `CameraTree`, `PlaybackView`, `TimelineWidget`, `PtzControl` | 전부 |
@@ -44,7 +45,7 @@
 | `NetworkSettingsDialog` | ONVIF GetNetworkInterfaces / SetNetworkInterfaces / SetNetworkDefaultGateway / SystemReboot | 구현 |
 | `PlaybackView` | 파일 열기 → 재생/일시정지/정지/속도/탐색. 타임라인 위젯 | 구현 (파일 직접 열기만) |
 | `TimelineWidget` | 구간 표시, 휠 줌, 클릭 탐색 | 구현 (데이터 연결 없음) |
-| `PtzControl` | PTZ 방향 패드 | 컴파일만 됨. `MainWindow`에 배치되지 않음 |
+| `PtzControl` | PTZ 조작 패널 | 라이브 칸의 메뉴에서 열린다. 엔진의 `GET/POST /cameras/{id}/ptz` 를 쓴다 (2026‑12‑12) |
 
 ### Core (libs/device, libs/stream)
 
@@ -52,7 +53,7 @@
 |--------|------|------|
 | `CameraInfo` (`camera.h`) | 카메라 데이터 구조. 메인/서브 RTSP URL, ONVIF 경로, 기본 URL 추측 로직 | 구현 |
 | `DeviceRegistry` | 카메라 CRUD + DB 동기화. 목록은 메모리(`QMap`)에 두고 변경만 SQLite 에 쓴다. 스트림 상태(런타임 값)를 보관하고 `cameraStatusChanged` 로 알린다 | 구현 |
-| `StreamManager` | 카메라별 `StreamReceiver` 1개 소유. 메인/서브 전환(`restartStream`). `StreamHealthChecker` 로 60초마다 메인/서브 스트림을 확인해 `DeviceRegistry::setStreamState` 로 기록. 레지스트리의 추가/수정/삭제 시그널을 따라간다 | 구현 |
+| `StreamManager` | 카메라별 `StreamReceiver` 1개 소유. 메인/서브 전환(`restartStream`). `StreamHealthChecker` 로 60초마다 메인/서브 스트림을 확인해 `DeviceRegistry::setStreamState` 로 기록. 레지스트리의 추가/수정/삭제 시그널을 따라간다. VMS.exe에서는 헬스 체크를 끄고(`setHealthChecksEnabled(false)`) 엔진의 `StreamHealthMonitor`가 확인한 상태를 쓴다 | 구현 |
 | `StreamReceiver` | `QThread`. `open()`에서 `avformat_open_input`(호출 스레드에서 최대 5초 블로킹), `run()`에서 read→decode→`sws_scale`→RGB32 `QImage`→`frameReady` emit. `stop()`은 FFmpeg interrupt callback으로 블로킹을 끊고 스레드 종료를 기다린다. 통계 | 구현 |
 | `OnvifClient` | WS‑Discovery(인터페이스마다 소켓, 프로브 2회, IP 기준 중복 제거), SOAP 직접 생성(WS‑Security UsernameToken 다이제스트), GetServices/GetCapabilities/GetDeviceInformation/GetProfiles/GetStreamUri/PTZ ContinuousMove·Stop/네트워크 설정. 단일 `QNetworkAccessManager`, 500/503 재시도 | 구현. 인스턴스 1개를 여러 위젯이 공유 |
 | `DeviceDiscovery` | mDNS(5353), SSDP(1900) 검색. 인터페이스마다 소켓을 만들어 각각 질의하고 0.9초마다 재전송. 휴리스틱으로 카메라 여부 판단 | 구현. WS‑Discovery는 `OnvifClient`가 담당 |

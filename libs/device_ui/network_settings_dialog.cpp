@@ -1,5 +1,6 @@
 #include "network_settings_dialog.h"
-#include "onvif_client.h"
+#include "onvif_gateway.h"
+#include <QTimer>
 
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -8,11 +9,11 @@
 #include <QRegularExpression>
 #include <QRegularExpressionValidator>
 
-NetworkSettingsDialog::NetworkSettingsDialog(OnvifClient* onvifClient, QWidget* parent)
+NetworkSettingsDialog::NetworkSettingsDialog(OnvifGateway* onvifClient, QWidget* parent)
     : QDialog(parent)
     , m_onvifClient(onvifClient)
 {
-    setWindowTitle(tr("Network Settings"));
+    setWindowTitle(tr("network_settings_dialog.network_settings"));
     setMinimumSize(500, 450);
     
     setupUi();
@@ -24,34 +25,34 @@ void NetworkSettingsDialog::setupUi() {
     mainLayout->setSpacing(15);
     
     // Device Info
-    QGroupBox* deviceGroup = new QGroupBox(tr("Device Information"), this);
+    QGroupBox* deviceGroup = new QGroupBox(tr("network_settings_dialog.device_information"), this);
     QFormLayout* deviceLayout = new QFormLayout(deviceGroup);
     
     m_deviceIpLabel = new QLabel("-", deviceGroup);
     m_deviceIpLabel->setStyleSheet("font-weight: bold;");
-    deviceLayout->addRow(tr("Current IP:"), m_deviceIpLabel);
+    deviceLayout->addRow(tr("network_settings_dialog.current_ip_label"), m_deviceIpLabel);
     
     m_macAddressLabel = new QLabel("-", deviceGroup);
-    deviceLayout->addRow(tr("MAC Address:"), m_macAddressLabel);
+    deviceLayout->addRow(tr("network_settings_dialog.mac_address_label"), m_macAddressLabel);
     
     QHBoxLayout* ifaceLayout = new QHBoxLayout();
     m_interfaceCombo = new QComboBox(deviceGroup);
     m_interfaceCombo->setMinimumWidth(200);
     ifaceLayout->addWidget(m_interfaceCombo);
     
-    m_refreshBtn = new QPushButton(tr("Refresh"), deviceGroup);
+    m_refreshBtn = new QPushButton(tr("common.refresh"), deviceGroup);
     m_refreshBtn->setMaximumWidth(80);
     ifaceLayout->addWidget(m_refreshBtn);
     ifaceLayout->addStretch();
-    deviceLayout->addRow(tr("Interface:"), ifaceLayout);
+    deviceLayout->addRow(tr("common.interface_label"), ifaceLayout);
     
     mainLayout->addWidget(deviceGroup);
     
     // Network Settings
-    QGroupBox* networkGroup = new QGroupBox(tr("IPv4 Settings"), this);
+    QGroupBox* networkGroup = new QGroupBox(tr("network_settings_dialog.ipv4_settings"), this);
     QVBoxLayout* networkLayout = new QVBoxLayout(networkGroup);
     
-    m_dhcpCheck = new QCheckBox(tr("Obtain IP address automatically (DHCP)"), networkGroup);
+    m_dhcpCheck = new QCheckBox(tr("network_settings_dialog.use_dhcp"), networkGroup);
     networkLayout->addWidget(m_dhcpCheck);
     
     QFormLayout* ipLayout = new QFormLayout();
@@ -62,7 +63,7 @@ void NetworkSettingsDialog::setupUi() {
     m_ipEdit->setPlaceholderText("192.168.1.100");
     QRegularExpression ipRegex("^(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$");
     m_ipEdit->setValidator(new QRegularExpressionValidator(ipRegex, this));
-    ipLayout->addRow(tr("IP Address:"), m_ipEdit);
+    ipLayout->addRow(tr("common.ip_address_label"), m_ipEdit);
     
     // Subnet mask
     m_subnetCombo = new QComboBox(networkGroup);
@@ -75,13 +76,13 @@ void NetworkSettingsDialog::setupUi() {
     m_subnetCombo->addItem("255.255.240.0 (/20)", 20);
     m_subnetCombo->addItem("255.255.0.0 (/16)", 16);
     m_subnetCombo->setCurrentIndex(0);
-    ipLayout->addRow(tr("Subnet Mask:"), m_subnetCombo);
+    ipLayout->addRow(tr("network_settings_dialog.subnet_mask_label"), m_subnetCombo);
     
     // Gateway
     m_gatewayEdit = new QLineEdit(networkGroup);
     m_gatewayEdit->setPlaceholderText("192.168.1.1");
     m_gatewayEdit->setValidator(new QRegularExpressionValidator(ipRegex, this));
-    ipLayout->addRow(tr("Gateway:"), m_gatewayEdit);
+    ipLayout->addRow(tr("network_settings_dialog.gateway_label"), m_gatewayEdit);
     
     networkLayout->addLayout(ipLayout);
     mainLayout->addWidget(networkGroup);
@@ -92,7 +93,7 @@ void NetworkSettingsDialog::setupUi() {
     m_progressBar->setVisible(false);
     mainLayout->addWidget(m_progressBar);
     
-    QGroupBox* logGroup = new QGroupBox(tr("Log"), this);
+    QGroupBox* logGroup = new QGroupBox(tr("network_settings_dialog.log"), this);
     QVBoxLayout* logLayout = new QVBoxLayout(logGroup);
     m_logEdit = new QTextEdit(logGroup);
     m_logEdit->setReadOnly(true);
@@ -103,8 +104,7 @@ void NetworkSettingsDialog::setupUi() {
     
     // Warning
     QLabel* warningLabel = new QLabel(
-        tr("<b>Warning:</b> Changing network settings may cause connection loss. "
-           "Make sure you have physical access to the device."), this);
+        tr("network_settings_dialog.connection_loss_warning"), this);
     warningLabel->setWordWrap(true);
     warningLabel->setStyleSheet("color: #c00; padding: 5px; background: #ffe0e0; border-radius: 3px;");
     mainLayout->addWidget(warningLabel);
@@ -112,18 +112,18 @@ void NetworkSettingsDialog::setupUi() {
     // Buttons
     QHBoxLayout* buttonLayout = new QHBoxLayout();
     
-    m_applyBtn = new QPushButton(tr("Apply"), this);
+    m_applyBtn = new QPushButton(tr("common.apply"), this);
     m_applyBtn->setEnabled(false);
     buttonLayout->addWidget(m_applyBtn);
     
-    m_rebootBtn = new QPushButton(tr("Reboot Device"), this);
+    m_rebootBtn = new QPushButton(tr("network_settings_dialog.reboot_device"), this);
     m_rebootBtn->setEnabled(false);
     m_rebootBtn->setStyleSheet("QPushButton { background-color: #d9534f; color: white; }");
     buttonLayout->addWidget(m_rebootBtn);
     
     buttonLayout->addStretch();
     
-    m_closeBtn = new QPushButton(tr("Close"), this);
+    m_closeBtn = new QPushButton(tr("network_settings_dialog.close"), this);
     buttonLayout->addWidget(m_closeBtn);
     
     mainLayout->addLayout(buttonLayout);
@@ -153,19 +153,29 @@ void NetworkSettingsDialog::setupConnections() {
                         break;
                     }
                 }
-                m_gatewayEdit->setText(iface.gateway);
+                m_gatewayEdit->setText(iface.gateway.isEmpty() ? m_deviceGateway : iface.gateway);
             }
         }
     });
     
     if (m_onvifClient) {
-        connect(m_onvifClient, &OnvifClient::networkInterfacesReceived,
+        connect(m_onvifClient, &OnvifGateway::networkInterfacesReceived,
                 this, &NetworkSettingsDialog::onNetworkInterfacesReceived);
-        connect(m_onvifClient, &OnvifClient::networkSettingsChanged,
+        connect(m_onvifClient, &OnvifGateway::networkSettingsChanged,
                 this, &NetworkSettingsDialog::onNetworkSettingsChanged);
-        connect(m_onvifClient, &OnvifClient::systemRebooting,
+        // 게이트웨이는 인터페이스 목록과 따로 묻는다 (ONVIF 에서 장치 전체의 값이다). DHCP 일 때도 지금 값을 보여 준다.
+        connect(m_onvifClient, &OnvifGateway::networkGatewayReceived, this, [this](const QString& gateway) {
+            m_deviceGateway = gateway;
+            if (!gateway.isEmpty()) {
+                m_gatewayEdit->setText(gateway);
+                appendLog(tr("network_settings_dialog.gateway_is").arg(gateway));
+            } else {
+                appendLog(tr("network_settings_dialog.gateway_unknown"));
+            }
+        });
+        connect(m_onvifClient, &OnvifGateway::systemRebooting,
                 this, &NetworkSettingsDialog::onSystemRebooting);
-        connect(m_onvifClient, &OnvifClient::error,
+        connect(m_onvifClient, &OnvifGateway::error,
                 this, &NetworkSettingsDialog::onError);
     }
 }
@@ -185,11 +195,11 @@ void NetworkSettingsDialog::setDeviceInfo(const QString& ip, const QString& serv
 
 void NetworkSettingsDialog::onRefresh() {
     if (!m_onvifClient || m_deviceServiceUrl.isEmpty()) {
-        appendLog(tr("Error: No device service URL"));
+        appendLog(tr("network_settings_dialog.no_service_url"));
         return;
     }
     
-    appendLog(tr("Getting network interfaces..."));
+    appendLog(tr("network_settings_dialog.getting_network_interfaces"));
     m_progressBar->setVisible(true);
     m_refreshBtn->setEnabled(false);
     m_applyBtn->setEnabled(false);
@@ -199,7 +209,7 @@ void NetworkSettingsDialog::onRefresh() {
 
 void NetworkSettingsDialog::onApply() {
     if (m_currentInterfaceToken.isEmpty()) {
-        QMessageBox::warning(this, tr("Error"), tr("No interface selected."));
+        QMessageBox::warning(this, tr("common.error"), tr("network_settings_dialog.no_interface_selected"));
         return;
     }
     
@@ -214,25 +224,22 @@ void NetworkSettingsDialog::onApply() {
         config.gateway = m_gatewayEdit->text().trimmed();
         
         if (config.ipAddress.isEmpty()) {
-            QMessageBox::warning(this, tr("Error"), tr("Please enter a valid IP address."));
+            QMessageBox::warning(this, tr("common.error"), tr("network_settings_dialog.please_enter_a_valid_ip_address"));
             m_ipEdit->setFocus();
             return;
         }
     }
     
     QString newIp = config.dhcpEnabled ? "DHCP" : config.ipAddress;
-    int ret = QMessageBox::question(this, tr("Confirm Changes"),
-        tr("Are you sure you want to change the network settings?\n\n"
-           "New IP: %1\n\n"
-           "Warning: If the device is on a different subnet after this change, "
-           "you may lose connection to it.").arg(newIp),
+    int ret = QMessageBox::question(this, tr("network_settings_dialog.confirm_changes"),
+        tr("network_settings_dialog.confirm_apply").arg(newIp),
         QMessageBox::Yes | QMessageBox::No);
     
     if (ret != QMessageBox::Yes) {
         return;
     }
     
-    appendLog(tr("Applying network settings..."));
+    appendLog(tr("network_settings_dialog.applying_network_settings"));
     m_progressBar->setVisible(true);
     setFieldsEnabled(false);
     
@@ -243,7 +250,7 @@ void NetworkSettingsDialog::onApply() {
 
     // Also set gateway if provided and not using DHCP
     if (m_gatewayPending) {
-        appendLog(tr("Setting gateway to %1...").arg(config.gateway));
+        appendLog(tr("network_settings_dialog.setting_gateway_to").arg(config.gateway));
         QTimer::singleShot(1000, this, [this, config]() {
             m_onvifClient->setNetworkDefaultGateway(m_deviceServiceUrl, config.gateway);
         });
@@ -251,16 +258,15 @@ void NetworkSettingsDialog::onApply() {
 }
 
 void NetworkSettingsDialog::onReboot() {
-    int ret = QMessageBox::warning(this, tr("Reboot Device"),
-        tr("Are you sure you want to reboot the device?\n\n"
-           "The device will be unavailable during reboot (typically 30-60 seconds)."),
+    int ret = QMessageBox::warning(this, tr("network_settings_dialog.reboot_device"),
+        tr("network_settings_dialog.confirm_reboot"),
         QMessageBox::Yes | QMessageBox::No);
     
     if (ret != QMessageBox::Yes) {
         return;
     }
     
-    appendLog(tr("Sending reboot command..."));
+    appendLog(tr("network_settings_dialog.sending_reboot_command"));
     m_progressBar->setVisible(true);
     setFieldsEnabled(false);
     
@@ -273,8 +279,8 @@ void NetworkSettingsDialog::onDhcpToggled(bool checked) {
     m_gatewayEdit->setEnabled(!checked);
     
     if (checked) {
-        m_ipEdit->setPlaceholderText(tr("Assigned by DHCP"));
-        m_gatewayEdit->setPlaceholderText(tr("Assigned by DHCP"));
+        m_ipEdit->setPlaceholderText(tr("network_settings_dialog.assigned_by_dhcp"));
+        m_gatewayEdit->setPlaceholderText(tr("network_settings_dialog.assigned_by_dhcp"));
     } else {
         m_ipEdit->setPlaceholderText("192.168.1.100");
         m_gatewayEdit->setPlaceholderText("192.168.1.1");
@@ -291,11 +297,11 @@ void NetworkSettingsDialog::onNetworkInterfacesReceived(const QList<NetworkInter
     m_interfaceCombo->clear();
     
     if (interfaces.isEmpty()) {
-        appendLog(tr("No network interfaces found."));
+        appendLog(tr("network_settings_dialog.no_network_interfaces_found"));
         return;
     }
     
-    appendLog(tr("Found %1 interface(s)").arg(interfaces.size()));
+    appendLog(tr("network_settings_dialog.found_interfaces").arg(interfaces.size()));
     
     for (const NetworkInterface& iface : interfaces) {
         QString displayName = iface.token;
@@ -307,7 +313,7 @@ void NetworkSettingsDialog::onNetworkInterfacesReceived(const QList<NetworkInter
         }
         m_interfaceCombo->addItem(displayName, iface.token);
         
-        appendLog(tr("  %1: %2 (DHCP: %3)")
+        appendLog(tr("network_settings_dialog.log_interface_line")
             .arg(iface.token)
             .arg(iface.ipAddress.isEmpty() ? "No IP" : iface.ipAddress)
             .arg(iface.dhcpEnabled ? "Yes" : "No"));
@@ -316,6 +322,10 @@ void NetworkSettingsDialog::onNetworkInterfacesReceived(const QList<NetworkInter
     // Select first interface
     if (!interfaces.isEmpty()) {
         m_interfaceCombo->setCurrentIndex(0);
+    }
+    // 이어서 게이트웨이를 묻는다 (요청을 겹치지 않게 목록을 받은 뒤에).
+    if (m_onvifClient && !m_deviceServiceUrl.isEmpty()) {
+        m_onvifClient->getNetworkDefaultGateway(m_deviceServiceUrl);
     }
 }
 
@@ -333,33 +343,28 @@ void NetworkSettingsDialog::onNetworkSettingsChanged(bool rebootNeeded) {
     setFieldsEnabled(true);
     
     if (rebootNeeded) {
-        appendLog(tr("Settings applied. Device requires reboot to take effect."));
+        appendLog(tr("network_settings_dialog.applied_reboot_needed"));
         
-        int ret = QMessageBox::question(this, tr("Reboot Required"),
-            tr("Network settings have been applied.\n\n"
-               "The device needs to be rebooted for changes to take effect.\n"
-               "Do you want to reboot now?"),
+        int ret = QMessageBox::question(this, tr("network_settings_dialog.reboot_required"),
+            tr("network_settings_dialog.applied_ask_reboot"),
             QMessageBox::Yes | QMessageBox::No);
         
         if (ret == QMessageBox::Yes) {
             onReboot();
         }
     } else {
-        appendLog(tr("Settings applied successfully."));
-        QMessageBox::information(this, tr("Success"),
-            tr("Network settings have been applied.\n\n"
-               "Note: You may need to reconnect if the IP address changed."));
+        appendLog(tr("network_settings_dialog.settings_applied_successfully"));
+        QMessageBox::information(this, tr("network_settings_dialog.success"),
+            tr("network_settings_dialog.applied_note_reconnect"));
     }
 }
 
 void NetworkSettingsDialog::onSystemRebooting() {
     m_progressBar->setVisible(false);
-    appendLog(tr("Device is rebooting..."));
+    appendLog(tr("network_settings_dialog.device_is_rebooting"));
     
-    QMessageBox::information(this, tr("Rebooting"),
-        tr("The device is now rebooting.\n\n"
-           "This typically takes 30-60 seconds. "
-           "Please wait and then re-discover the device."));
+    QMessageBox::information(this, tr("network_settings_dialog.rebooting"),
+        tr("network_settings_dialog.rebooting_message"));
     
     accept();
 }
@@ -371,7 +376,7 @@ void NetworkSettingsDialog::onError(const QString& message) {
     setFieldsEnabled(true);
     m_refreshBtn->setEnabled(true);
     
-    appendLog(tr("Error: %1").arg(message));
+    appendLog(tr("common.error_with_message").arg(message));
 }
 
 void NetworkSettingsDialog::appendLog(const QString& message) {

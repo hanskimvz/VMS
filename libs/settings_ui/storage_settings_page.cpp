@@ -1,6 +1,6 @@
 #include "storage_settings_page.h"
 #include "app_settings.h"
-#include "database.h"
+#include "engine_client.h"
 
 #include <QCheckBox>
 #include <QDir>
@@ -16,7 +16,7 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QSpinBox>
-#include <QStorageInfo>
+#include <QJsonArray>
 #include <QTableWidget>
 #include <QVBoxLayout>
 
@@ -24,17 +24,6 @@ namespace {
 
 QString formatSize(qint64 bytes) {
     return QLocale().formattedDataSize(bytes, 1, QLocale::DataSizeTraditionalFormat);
-}
-
-// 아직 없는 폴더는 QStorageInfo 가 볼륨을 찾지 못한다. 존재하는 가장 가까운 상위 폴더로 올라간다.
-QStorageInfo volumeOf(const QString& path) {
-    QDir dir(QDir::cleanPath(path));
-    while (!dir.exists()) {
-        if (!dir.cdUp()) {
-            return QStorageInfo();
-        }
-    }
-    return QStorageInfo(dir);
 }
 
 } // namespace
@@ -47,68 +36,66 @@ StorageSettingsPage::StorageSettingsPage(QWidget* parent)
     layout->setSpacing(15);
 
     // --- Recording ---
-    QGroupBox* recordGroup = createGroup(tr("Recording"), this);
+    QGroupBox* recordGroup = createGroup(tr("storage_settings_page.recording"), this);
     auto* recordForm = new QFormLayout(recordGroup);
     recordForm->setContentsMargins(15, 20, 15, 15);
     recordForm->setSpacing(10);
 
     auto* rootRow = new QHBoxLayout();
     m_rootEdit = new QLineEdit(recordGroup);
-    auto* browseBtn = new QPushButton(tr("Browse..."), recordGroup);
+    auto* browseBtn = new QPushButton(tr("storage_settings_page.browse"), recordGroup);
     rootRow->addWidget(m_rootEdit, 1);
     rootRow->addWidget(browseBtn);
-    recordForm->addRow(tr("Recording folder:"), rootRow);
+    recordForm->addRow(tr("storage_settings_page.recording_folder_label"), rootRow);
 
     m_segmentMinutesSpin = new QSpinBox(recordGroup);
     m_segmentMinutesSpin->setRange(1, 60);
-    m_segmentMinutesSpin->setSuffix(tr(" min"));
-    m_segmentMinutesSpin->setToolTip(tr("Each camera's recording is split into files of this length."));
-    recordForm->addRow(tr("Segment length:"), m_segmentMinutesSpin);
+    m_segmentMinutesSpin->setSuffix(tr("storage_settings_page.minutes_suffix"));
+    m_segmentMinutesSpin->setToolTip(tr("storage_settings_page.segment_length_hint"));
+    recordForm->addRow(tr("storage_settings_page.segment_length_label"), m_segmentMinutesSpin);
 
     recordForm->addRow(QString(), createHint(
-        tr("Used by the recording engine (vms_engine.exe). The folder and segment length apply "
-           "the next time the engine starts."), recordGroup));
+        tr("storage_settings_page.recording_hint"), recordGroup));
 
     layout->addWidget(recordGroup);
 
     // --- Disk allocation ---
-    QGroupBox* quotaGroup = createGroup(tr("Disk Allocation"), this);
+    QGroupBox* quotaGroup = createGroup(tr("storage_settings_page.disk_allocation"), this);
     auto* quotaForm = new QFormLayout(quotaGroup);
     quotaForm->setContentsMargins(15, 20, 15, 15);
     quotaForm->setSpacing(10);
 
     m_quotaSpin = new QSpinBox(quotaGroup);
     m_quotaSpin->setRange(0, 100000);
-    m_quotaSpin->setSuffix(tr(" GB"));
-    m_quotaSpin->setSpecialValueText(tr("No limit"));
-    m_quotaSpin->setToolTip(tr("Maximum disk space the recordings may use in total."));
-    quotaForm->addRow(tr("Maximum space for recordings:"), m_quotaSpin);
+    m_quotaSpin->setSuffix(tr("storage_settings_page.gb_suffix"));
+    m_quotaSpin->setSpecialValueText(tr("storage_settings_page.no_limit"));
+    m_quotaSpin->setToolTip(tr("storage_settings_page.quota_hint"));
+    quotaForm->addRow(tr("storage_settings_page.quota_label"), m_quotaSpin);
 
     m_minFreeSpin = new QSpinBox(quotaGroup);
     m_minFreeSpin->setRange(0, 100000);
-    m_minFreeSpin->setSuffix(tr(" GB"));
-    m_minFreeSpin->setSpecialValueText(tr("Not checked"));
-    m_minFreeSpin->setToolTip(tr("Free space to keep on the recording drive for other programs."));
-    quotaForm->addRow(tr("Keep free on the drive:"), m_minFreeSpin);
+    m_minFreeSpin->setSuffix(tr("storage_settings_page.gb_suffix"));
+    m_minFreeSpin->setSpecialValueText(tr("storage_settings_page.not_checked"));
+    m_minFreeSpin->setToolTip(tr("storage_settings_page.min_free_hint"));
+    quotaForm->addRow(tr("storage_settings_page.min_free_label"), m_minFreeSpin);
 
-    m_overwriteCheck = new QCheckBox(tr("When a limit above is reached, delete the oldest recordings"), quotaGroup);
+    m_overwriteCheck = new QCheckBox(tr("storage_settings_page.delete_oldest"), quotaGroup);
     quotaForm->addRow(QString(), m_overwriteCheck);
 
     m_retentionSpin = new QSpinBox(quotaGroup);
     m_retentionSpin->setRange(0, 3650);
-    m_retentionSpin->setSuffix(tr(" days"));
-    m_retentionSpin->setSpecialValueText(tr("Keep forever"));
-    m_retentionSpin->setToolTip(tr("Recordings older than this are deleted."));
-    quotaForm->addRow(tr("Keep recordings for:"), m_retentionSpin);
+    m_retentionSpin->setSuffix(tr("storage_settings_page.days_suffix"));
+    m_retentionSpin->setSpecialValueText(tr("storage_settings_page.keep_forever"));
+    m_retentionSpin->setToolTip(tr("storage_settings_page.retention_hint"));
+    quotaForm->addRow(tr("storage_settings_page.retention_label"), m_retentionSpin);
 
     quotaForm->addRow(QString(), createHint(
-        tr("The running engine checks these limits about once a minute. Without the delete option, "
-           "reaching a limit only writes a warning to the engine log."), quotaGroup));
+        tr("storage_settings_page.allocation_hint"), quotaGroup));
 
     layout->addWidget(quotaGroup);
 
     // --- Drives ---
-    QGroupBox* driveGroup = createGroup(tr("Drives"), this);
+    QGroupBox* driveGroup = createGroup(tr("storage_settings_page.drives"), this);
     auto* driveLayout = new QVBoxLayout(driveGroup);
     driveLayout->setContentsMargins(15, 20, 15, 15);
     driveLayout->setSpacing(10);
@@ -116,7 +103,7 @@ StorageSettingsPage::StorageSettingsPage(QWidget* parent)
     auto* usageRow = new QHBoxLayout();
     m_usageLabel = new QLabel(driveGroup);
     m_usageLabel->setWordWrap(true);
-    auto* refreshBtn = new QPushButton(tr("Refresh"), driveGroup);
+    auto* refreshBtn = new QPushButton(tr("common.refresh"), driveGroup);
     usageRow->addWidget(m_usageLabel, 1);
     usageRow->addWidget(refreshBtn, 0, Qt::AlignTop);
     driveLayout->addLayout(usageRow);
@@ -124,7 +111,7 @@ StorageSettingsPage::StorageSettingsPage(QWidget* parent)
     m_driveTable = new QTableWidget(driveGroup);
     m_driveTable->setColumnCount(6);
     m_driveTable->setHorizontalHeaderLabels(
-        {tr("Drive"), tr("Name"), tr("File System"), tr("Total"), tr("Free"), tr("Used")});
+        {tr("storage_settings_page.drive"), tr("common.name"), tr("storage_settings_page.file_system"), tr("storage_settings_page.total"), tr("storage_settings_page.free"), tr("storage_settings_page.used")});
     m_driveTable->setSelectionMode(QAbstractItemView::NoSelection);
     m_driveTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_driveTable->setFocusPolicy(Qt::NoFocus);
@@ -151,8 +138,8 @@ StorageSettingsPage::StorageSettingsPage(QWidget* parent)
     connect(m_overwriteCheck, &QCheckBox::toggled, this, &SettingsPage::changed);
 }
 
-void StorageSettingsPage::setDatabase(Database* database) {
-    m_database = database;
+void StorageSettingsPage::setEngineClient(EngineClient* client) {
+    m_client = client;
     refreshDrives();
 }
 
@@ -166,24 +153,34 @@ void StorageSettingsPage::load(const AppSettings& settings) {
     refreshDrives();
 }
 
+int StorageSettingsPage::recordDriveIndex() const {
+    // 녹화 폴더는 엔진 PC 의 경로다. 엔진이 알려 준 드라이브 중에서 경로가 가장 길게 맞는 것을 고른다.
+    const QString root = QDir::fromNativeSeparators(m_rootEdit->text().trimmed());
+    int best = -1;
+    for (int i = 0; i < m_drives.size(); ++i) {
+        const QString& path = m_drives[i].path;
+        if (!path.isEmpty() && root.startsWith(path, Qt::CaseInsensitive)
+            && (best < 0 || path.size() > m_drives[best].path.size())) {
+            best = i;
+        }
+    }
+    return best;
+}
+
 bool StorageSettingsPage::validate(QString* error) {
+    // 폴더를 만들 수 있는지는 엔진이 자기 PC 에서 확인한다 (invalid_storage_root).
     const QString root = m_rootEdit->text().trimmed();
     if (root.isEmpty() || !QDir::isAbsolutePath(root)) {
-        *error = tr("The recording folder must be an absolute path, for example D:\\Recordings.");
+        *error = tr("storage_settings_page.folder_not_absolute");
         return false;
     }
-    if (!QDir().mkpath(root)) {
-        *error = tr("The recording folder could not be created:\n%1").arg(QDir::toNativeSeparators(root));
-        return false;
-    }
-
-    const QStorageInfo volume = volumeOf(root);
-    if (volume.isValid() && m_quotaSpin->value() > 0) {
+    const int drive = recordDriveIndex();
+    if (drive >= 0 && m_quotaSpin->value() > 0) {
         const qint64 quotaBytes = static_cast<qint64>(m_quotaSpin->value()) * 1024 * 1024 * 1024;
-        if (quotaBytes > volume.bytesTotal()) {
-            *error = tr("The maximum space for recordings (%1 GB) is larger than the drive itself (%2).")
+        if (quotaBytes > m_drives[drive].totalBytes) {
+            *error = tr("storage_settings_page.quota_larger_than_drive")
                          .arg(m_quotaSpin->value())
-                         .arg(formatSize(volume.bytesTotal()));
+                         .arg(formatSize(m_drives[drive].totalBytes));
             return false;
         }
     }
@@ -200,39 +197,74 @@ void StorageSettingsPage::save(AppSettings& settings) {
 }
 
 void StorageSettingsPage::onBrowse() {
-    const QString dir = QFileDialog::getExistingDirectory(this, tr("Select Recording Folder"),
+    // 이 대화상자는 이 PC 의 폴더를 보여 준다. 엔진이 다른 PC 에 있으면 경로를 직접 입력해야 한다.
+    const QString dir = QFileDialog::getExistingDirectory(this, tr("storage_settings_page.select_recording_folder"),
                                                           m_rootEdit->text().trimmed());
     if (!dir.isEmpty()) {
         m_rootEdit->setText(QDir::toNativeSeparators(dir));
-        refreshDrives();
+        showDrives();
         emit changed();
     }
 }
 
 void StorageSettingsPage::refreshDrives() {
-    const QStorageInfo recordVolume = volumeOf(m_rootEdit->text().trimmed());
+    if (!m_client || !m_client->isConnected()) {
+        ++m_requestSerial;
+        m_drives.clear();
+        m_haveTotals = false;
+        showDrives();
+        return;
+    }
+    showDrives();   // 폴더 칸이 바뀌었을 수 있다. 가진 목록으로 먼저 그린다
+    const int serial = ++m_requestSerial;
+    m_client->get("/system/storage", QUrlQuery(), this, [this, serial](const ApiResult& result) {
+        if (serial != m_requestSerial) {
+            return;
+        }
+        if (!result.ok) {
+            qWarning() << "Storage: cannot read the engine drives:" << result.errorCode << result.errorMessage;
+            return;
+        }
+        m_drives.clear();
+        const QJsonArray drives = result.body.value("drives").toArray();
+        for (const QJsonValue& value : drives) {
+            const QJsonObject json = value.toObject();
+            Drive drive;
+            drive.path = json.value("path").toString();
+            drive.name = json.value("name").toString();
+            drive.fileSystem = json.value("fileSystem").toString();
+            drive.totalBytes = static_cast<qint64>(json.value("totalBytes").toDouble());
+            drive.freeBytes = static_cast<qint64>(json.value("freeBytes").toDouble());
+            m_drives.append(drive);
+        }
+        m_recordingCount = result.body.value("recordingCount").toInt();
+        m_recordingBytes = static_cast<qint64>(result.body.value("recordingBytes").toDouble());
+        m_haveTotals = true;
+        showDrives();
+    });
+}
+
+void StorageSettingsPage::showDrives() {
+    const int recordDrive = recordDriveIndex();
 
     m_driveTable->setRowCount(0);
-    const QList<QStorageInfo> volumes = QStorageInfo::mountedVolumes();
-    for (const QStorageInfo& volume : volumes) {
-        if (!volume.isValid() || !volume.isReady() || volume.bytesTotal() <= 0) {
+    for (int i = 0; i < m_drives.size(); ++i) {
+        const Drive& drive = m_drives[i];
+        if (drive.totalBytes <= 0) {
             continue;
         }
         const int row = m_driveTable->rowCount();
         m_driveTable->insertRow(row);
 
-        const bool isRecordDrive = recordVolume.isValid() && volume.rootPath() == recordVolume.rootPath();
-        QString driveText = QDir::toNativeSeparators(volume.rootPath());
+        const bool isRecordDrive = (i == recordDrive);
+        QString driveText = QDir::toNativeSeparators(drive.path);
         if (isRecordDrive) {
-            driveText += tr("  (recording)");
+            driveText += tr("storage_settings_page.recording_drive_suffix");
         }
+        const int usedPercent = static_cast<int>((drive.totalBytes - drive.freeBytes) * 100 / drive.totalBytes);
 
-        const qint64 total = volume.bytesTotal();
-        const qint64 free = volume.bytesAvailable();
-        const int usedPercent = static_cast<int>((total - free) * 100 / total);
-
-        const QStringList cells = {driveText, volume.name(), QString::fromLatin1(volume.fileSystemType()),
-                                   formatSize(total), formatSize(free)};
+        const QStringList cells = {driveText, drive.name, drive.fileSystem,
+                                   formatSize(drive.totalBytes), formatSize(drive.freeBytes)};
         for (int col = 0; col < cells.size(); ++col) {
             auto* item = new QTableWidgetItem(cells[col]);
             if (isRecordDrive) {
@@ -255,18 +287,18 @@ void StorageSettingsPage::refreshDrives() {
     }
 
     QStringList lines;
-    if (recordVolume.isValid()) {
-        lines << tr("Recording drive %1: %2 free of %3.")
-                     .arg(QDir::toNativeSeparators(recordVolume.rootPath()),
-                          formatSize(recordVolume.bytesAvailable()),
-                          formatSize(recordVolume.bytesTotal()));
+    if (recordDrive >= 0) {
+        lines << tr("storage_settings_page.recording_drive_status")
+                     .arg(QDir::toNativeSeparators(m_drives[recordDrive].path),
+                          formatSize(m_drives[recordDrive].freeBytes),
+                          formatSize(m_drives[recordDrive].totalBytes));
     } else {
-        lines << tr("The drive of the recording folder was not found.");
+        lines << tr("storage_settings_page.recording_drive_not_found");
     }
-    if (m_database && m_database->isOpen()) {
-        lines << tr("Indexed recordings: %1 segment(s), %2.")
-                     .arg(m_database->recordingCount())
-                     .arg(formatSize(m_database->totalRecordingSize()));
+    if (m_haveTotals) {
+        lines << tr("storage_settings_page.indexed_recordings")
+                     .arg(m_recordingCount)
+                     .arg(formatSize(m_recordingBytes));
     }
     m_usageLabel->setText(lines.join("\n"));
 }

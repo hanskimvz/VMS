@@ -13,8 +13,8 @@
 #include <QDebug>
 #include <QListWidget>
 #include <QMainWindow>
-#include <QMessageBox>
 #include <QStatusBar>
+#include <QTimer>
 
 #include "app_language.h"
 #include "app_log.h"
@@ -22,6 +22,7 @@
 #include "app_theme.h"
 #include "database.h"
 #include "device_registry.h"
+#include "engine_client.h"
 #include "login_dialog.h"
 #include "system_settings_widget.h"
 
@@ -42,28 +43,31 @@ int main(int argc, char* argv[]) {
     parser.addHelpOption();
     QCommandLineOption noLoginOpt("no-login", "Skip the login even when login is required (debugging / recovery).");
     QCommandLineOption pageOpt("page", "Page to show first (0 = General).", "index", "0");
-    parser.addOptions({noLoginOpt, pageOpt});
+    QCommandLineOption engineOpt("engine", "Engine URL to use instead of the configured one.", "url");
+    // 시험용: 엔진에서 설정을 받으면 고치지 않고 그대로 한 번 Apply 한다 (화면을 누르지 않고 저장 경로를 확인).
+    QCommandLineOption applyOpt("apply-once", "Apply the settings once, unchanged, as soon as they are loaded (testing).");
+    // 시험용: N 초 뒤 창을 PNG 로 저장하고 끝낸다 (VMS.exe 의 --screenshot 과 같다).
+    QCommandLineOption screenshotOpt("screenshot", "Save a picture of the window to this PNG file, then exit.", "file");
+    QCommandLineOption screenshotDelayOpt("screenshot-delay", "Seconds to wait before --screenshot (default 4).", "seconds", "4");
+    parser.addOptions({noLoginOpt, pageOpt, engineOpt, applyOpt, screenshotOpt, screenshotDelayOpt});
     parser.process(app);
 
     installAppLanguage();
     applyDarkTheme();
-
-    Database database;
-    const QString dbPath = DeviceRegistry::defaultDatabasePath();
-    const bool dbOpen = database.open(dbPath);
-    if (!dbOpen) {
-        qCritical() << "Failed to open database:" << dbPath;
-        QMessageBox::warning(nullptr, QObject::tr("System Settings"),
-                             QObject::tr("Failed to open the database:\n%1\n\n"
-                                         "Users cannot be managed; the other settings still work.").arg(dbPath));
-    }
 
     UserAccount currentUser;
     if (AppSettings().requireLogin()) {
         if (parser.isSet(noLoginOpt)) {
             qWarning() << "Login skipped by --no-login";
         } else {
-            LoginDialog login(&database);
+            // 로그인은 아직 이 PC 의 DB 로 확인한다. 이때만, 읽기 전용으로 연다: 설정과 사용자는 엔진이 관리하고
+            // 이 프로그램은 DB 파일을 만들지도 스키마를 올리지도 않는다. 열지 못하면 대화상자가 그 사실을 알린다.
+            Database database;
+            const QString dbPath = DeviceRegistry::defaultDatabasePath();
+            if (!database.openReadOnly(dbPath, Database::Config)) {
+                qCritical() << "Failed to open the user database:" << dbPath;
+            }
+            LoginDialog login(database.users());
             login.setAdministratorOnly(true);
             if (login.exec() != QDialog::Accepted) {
                 qInfo() << "Login cancelled.";
@@ -77,8 +81,18 @@ int main(int argc, char* argv[]) {
     window.setWindowTitle("VMS System Settings");
     window.resize(1000, 760);
 
+    // 설정과 사용자는 엔진에 있다. 엔진이 뜰 때까지 계속 시도하고, 그동안 화면은 잠겨 있다.
+    EngineClient engine;
+    const QString engineUrl = parser.value(engineOpt);
+    engine.setServerUrl(QUrl(engineUrl.isEmpty() ? AppSettings().engineUrl() : engineUrl));
+    engine.setRetryFirstConnect(true);
+    engine.setEventTopics({"settings.*"});
+    QObject::connect(&engine, &EngineClient::connected, &window, [&engine]() {
+        qInfo().noquote() << "Engine: connected to" << engine.serverUrl().toString();
+    });
+
     auto* widget = new SystemSettingsWidget(&window);
-    widget->setDatabase(&database);
+    widget->setEngineClient(&engine);
     widget->setCurrentUser(currentUser);
     window.setCentralWidget(widget);
 
@@ -87,14 +101,31 @@ int main(int argc, char* argv[]) {
         pageList->setCurrentRow(qBound(0, parser.value(pageOpt).toInt(), pageList->count() - 1));
     }
 
-    window.statusBar()->showMessage(QObject::tr("Settings file: %1").arg(AppSettings::filePath()));
-    QObject::connect(widget, &SystemSettingsWidget::settingsApplied, &window, [&window]() {
+    window.statusBar()->showMessage(QObject::tr("app.status_engine").arg(engine.serverUrl().toString()));
+    QObject::connect(widget, &SystemSettingsWidget::settingsApplied, &window, [&window, &engine]() {
         qInfo() << "Settings applied.";
-        window.statusBar()->showMessage(QObject::tr("Saved: %1").arg(AppSettings::filePath()), 5000);
+        window.statusBar()->showMessage(QObject::tr("app.status_saved").arg(engine.serverUrl().toString()), 5000);
     });
 
+    if (parser.isSet(applyOpt)) {
+        QObject::connect(widget, &SystemSettingsWidget::settingsLoaded, widget, [widget]() { widget->apply(); },
+                         Qt::SingleShotConnection);
+    }
+
+    engine.connectToEngine();
     window.show();
+
+    if (parser.isSet(screenshotOpt)) {
+        const QString file = parser.value(screenshotOpt);
+        const int delayMs = qMax(1, parser.value(screenshotDelayOpt).toInt()) * 1000;
+        QTimer::singleShot(delayMs, &window, [&window, &app, file]() {
+            const bool saved = window.grab().save(file, "PNG");
+            qInfo().noquote() << (saved ? "Screenshot saved to" : "Cannot save the screenshot to") << file;
+            app.quit();
+        });
+    }
     const int result = app.exec();
+    engine.disconnectFromEngine();
 
     qInfo() << "System Settings closed.";
     return result;

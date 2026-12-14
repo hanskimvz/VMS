@@ -1,30 +1,21 @@
 #include "stream_manager.h"
-#include "device_registry.h"
+#include "camera_directory.h"
 #include "stream_receiver.h"
-#include "stream_health_checker.h"
+#include "engine_client.h"
+#include "media_stream.h"
 #include <QDebug>
+#include <QTimer>
 
-StreamManager::StreamManager(DeviceRegistry* registry, QObject* parent)
+StreamManager::StreamManager(CameraDirectory* cameras, EngineClient* engine, QObject* parent)
     : QObject(parent)
-    , m_registry(registry)
-    , m_healthChecker(std::make_unique<StreamHealthChecker>())
+    , m_cameras(cameras)
+    , m_engine(engine)
 {
-    connect(m_healthChecker.get(), &StreamHealthChecker::streamChecked,
-            this, &StreamManager::onStreamChecked);
-
-    m_healthTimer.setInterval(HEALTH_CHECK_INTERVAL_MS);
-    connect(&m_healthTimer, &QTimer::timeout, this, &StreamManager::checkAllCamerasHealth);
-
-    // 목록이 바뀌면 따라간다: 새 카메라와 수정된 카메라는 바로 확인하고, 삭제된 카메라의 세션은 닫는다.
-    connect(m_registry, &DeviceRegistry::cameraAdded, this, &StreamManager::checkCameraHealth);
-    connect(m_registry, &DeviceRegistry::cameraUpdated, this, &StreamManager::checkCameraHealth);
-    connect(m_registry, &DeviceRegistry::cameraRemoved, this, &StreamManager::stopStream);
+    // 삭제된 카메라의 세션은 닫는다.
+    connect(m_cameras, &CameraDirectory::cameraRemoved, this, &StreamManager::stopStream);
 }
 
 StreamManager::~StreamManager() {
-    m_healthTimer.stop();
-    m_healthChecker.reset();   // 진행 중인 프로브를 중단하고 기다린다.
-
     for (auto it = m_streamReceivers.begin(); it != m_streamReceivers.end(); ++it) {
         if (it.value()) {
             it.value()->stop();
@@ -34,13 +25,22 @@ StreamManager::~StreamManager() {
     m_streamReceivers.clear();
 }
 
-void StreamManager::startHealthMonitoring() {
-    checkAllCamerasHealth();
-    m_healthTimer.start();
+void StreamManager::setState(const QString& id, LiveState state, const QString& detail) {
+    if (!m_streamReceivers.contains(id)) {
+        return;   // 이미 멈춘 세션의 늦은 알림
+    }
+    StateInfo& info = m_states[id];
+    if (info.state == state && info.detail == detail) {
+        return;
+    }
+    info.state = state;
+    info.detail = detail;
+    emit streamStateChanged(id, state, detail);
 }
 
+// 엔진의 중계를 받아 디코드만 한다.
 bool StreamManager::startStream(const QString& id, bool useSubStream) {
-    if (!m_registry->contains(id)) {
+    if (!m_cameras->contains(id)) {
         return false;
     }
 
@@ -51,52 +51,75 @@ bool StreamManager::startStream(const QString& id, bool useSubStream) {
         stopStream(id);
     }
 
-    const CameraInfo info = m_registry->getCamera(id);
+    auto* receiver = new StreamReceiver();
+    receiver->openRelay();
 
-    StreamReceiver* receiver = new StreamReceiver();
-    QString url = info.getRtspUrl(useSubStream);
-
-    qDebug() << "Starting stream for" << info.name << "using"
-             << (useSubStream ? "sub-stream" : "main-stream") << ":" << url;
-
-    // error 는 open() 안에서도(호출 스레드) 나오고 run() 안에서도(워커 스레드) 나온다.
-    // open() 전에 AutoConnection 으로 연결해야 열기 실패 사유가 로그와 상태바에 남는다.
+    // 미디어 채널(WebSocket)은 메인 스레드에서 받고, 받은 것을 리시버의 대기열에 넣는다. 디코드는 리시버의 스레드가 한다.
+    // 리시버의 자식으로 두어 리시버와 함께 지워지게 한다.
+    auto* media = new MediaStream(m_engine, receiver);
+    connect(media, &MediaStream::infoReceived, receiver,
+            [receiver](const QList<MediaTrackInfo>& tracks) { receiver->setRelayTracks(tracks); });
+    connect(media, &MediaStream::frameReceived, receiver,
+            [receiver](const MediaFrameHeader& header, const QByteArray& payload) { receiver->pushRelayFrame(header, payload); });
+    // 실시간 그림이 오면 Streaming 이다. 엔진이 보관해 둔 GOP(CatchUp)는 카메라가 끊겨 있어도 오므로 세지 않는다.
+    connect(media, &MediaStream::frameReceived, this, [this, id](const MediaFrameHeader& header, const QByteArray&) {
+        if (!header.isCatchUp() && m_states.value(id).state != LiveState::Streaming) {
+            setState(id, LiveState::Streaming);
+        }
+    });
+    connect(media, &MediaStream::stateChanged, this, [this, id](const QString& state, const QString& error) {
+        if (state == "reconnecting") {
+            // 칸에 상태로 보여 준다. 엔진이 다시 시도할 때마다 오므로 streamError(상태 표시줄)로는 알리지 않는다.
+            setState(id, LiveState::CameraReconnecting, error);
+        } else if (state == "connecting" && m_states.value(id).state != LiveState::CameraReconnecting) {
+            // 닿지 않는 카메라는 엔진이 시도할 때마다 connecting → reconnecting 을 되풀이한다. 글이 깜박이지 않게 둔다.
+            setState(id, LiveState::Connecting);
+        }
+        // "streaming" 은 첫 실시간 그림이 왔을 때 바꾼다 (위).
+    });
+    connect(media, &MediaStream::failed, this, [this, id](const QString& code, const QString& message) {
+        if (code == "not_connected" || code == "network_error") {
+            setState(id, LiveState::EngineOffline);
+        } else {
+            setState(id, LiveState::Failed, message);
+        }
+        // 엔진과 끊겨 있는 동안의 재시도 실패는 알리지 않는다. 상태 표시줄에 엔진 연결 상태가 따로 있다.
+        if (code != "not_connected" && code != "network_error") {
+            emit streamError(id, message);
+        }
+    });
+    // 끊기면(엔진 재시작, 카메라 세션 재생성, 일시적인 거절) 잠시 뒤 다시 붙는다. 리시버가 지워지면 타이머도 사라진다.
+    connect(media, &MediaStream::closed, this, [this, id]() {
+        // 잘 나오다 끊겼으면 다시 붙는 동안 "접속 중". 실패 사유가 이미 있으면 그대로 둔다.
+        if (m_states.value(id).state == LiveState::Streaming) {
+            setState(id, LiveState::Connecting);
+        }
+    });
+    connect(media, &MediaStream::closed, media, [media, id, useSubStream]() {
+        QTimer::singleShot(RELAY_RETRY_MS, media, [media, id, useSubStream]() {
+            if (!media->isOpen()) {
+                media->openLive(id, useSubStream);
+            }
+        });
+    });
     connect(receiver, &StreamReceiver::error, this,
             [this, id](const QString& message) { emit streamError(id, message); });
 
-    // 열기 실패 사유를 스트림 상태에 남기기 위한 임시 연결. open() 이 끝나면 끊는다.
-    QString openError;
-    QMetaObject::Connection errorCapture = connect(receiver, &StreamReceiver::error,
-            [&openError](const QString& message) { openError = message; });
-    bool opened = receiver->open(url, info.username, info.password);
-    disconnect(errorCapture);
-
-    if (!opened) {
-        qWarning() << "Failed to open" << (useSubStream ? "sub-stream" : "main-stream")
-                   << "for" << info.name << ":" << openError;
-        delete receiver;
-        m_registry->setStreamState(id, useSubStream, StreamState::Failed, openError);
-        return false;
-    }
-
-    // 워커 스레드에서 오는 시그널이므로 큐드 커넥션으로 GUI 스레드에서 처리한다.
-    // receiver 포인터는 "아직 같은 리시버인지" 비교에만 쓰고 역참조하지 않는다.
-    connect(receiver, &StreamReceiver::disconnected, this,
-            [this, id, receiver]() { onReceiverDisconnected(id, receiver); },
-            Qt::QueuedConnection);
-
+    qDebug() << "Starting relayed stream for" << id << (useSubStream ? "sub-stream" : "main-stream");
     receiver->start();
+    media->openLive(id, useSubStream);
+
     m_streamReceivers[id] = receiver;
+    m_relayStreams[id] = media;
     m_useSubStream[id] = useSubStream;
-
-    m_registry->setStreamState(id, useSubStream, StreamState::Ok, QString());
+    m_states[id] = StateInfo{};
     emit streamStarted(id);
-
+    emit streamStateChanged(id, LiveState::Connecting, QString());
     return true;
 }
 
 bool StreamManager::restartStream(const QString& id, bool useSubStream) {
-    if (!m_registry->contains(id)) {
+    if (!m_cameras->contains(id)) {
         return false;
     }
 
@@ -127,6 +150,10 @@ bool StreamManager::stopStream(const QString& id) {
 
     StreamReceiver* receiver = m_streamReceivers.take(id);
     m_useSubStream.remove(id);
+    m_states.remove(id);
+    if (MediaStream* media = m_relayStreams.take(id)) {
+        media->close();   // 엔진 쪽 구독도 여기서 끝난다. 객체는 리시버와 함께 지워진다.
+    }
 
     if (receiver) {
         receiver->stop();
@@ -139,59 +166,4 @@ bool StreamManager::stopStream(const QString& id) {
     emit streamStopped(id);
 
     return true;
-}
-
-void StreamManager::onReceiverDisconnected(const QString& id, StreamReceiver* receiver) {
-    // 이미 stopStream 으로 정리됐거나 다른 리시버로 교체된 뒤 도착한 신호는 무시한다.
-    if (m_streamReceivers.value(id, nullptr) != receiver) {
-        return;
-    }
-    qWarning() << "Stream disconnected:" << id;
-    bool wasSub = m_useSubStream.value(id, false);
-    stopStream(id);
-    m_registry->setStreamState(id, wasSub, StreamState::Failed, "Disconnected");
-    // 카메라 전체가 사라진 것인지 그 스트림만 문제인지는 다시 열어 봐야 안다.
-    checkCameraHealth(id);
-}
-
-void StreamManager::checkCameraHealth(const QString& id) {
-    if (!m_registry->contains(id)) {
-        return;
-    }
-    const CameraInfo info = m_registry->getCamera(id);
-    bool liveRunning = m_streamReceivers.contains(id);
-    bool liveIsSub = m_useSubStream.value(id, false);
-
-    for (bool sub : {false, true}) {
-        // 라이브로 이미 열려 있는 스트림은 startStream 에서 Ok 로 기록됐으므로 다시 열지 않는다.
-        if (liveRunning && liveIsSub == sub) {
-            continue;
-        }
-        m_healthChecker->check(id, sub, info.getRtspUrl(sub), info.username, info.password);
-    }
-}
-
-void StreamManager::checkAllCamerasHealth() {
-    const QList<CameraInfo> cameras = m_registry->getAllCameras();
-    for (const CameraInfo& camera : cameras) {
-        checkCameraHealth(camera.id);
-    }
-}
-
-void StreamManager::onStreamChecked(const QString& id, bool subStream, bool ok, const QString& error) {
-    if (!m_registry->contains(id)) {
-        return;   // 확인 중에 삭제된 카메라
-    }
-    // 확인하는 사이에 같은 스트림이 라이브로 열렸으면 그쪽 결과가 더 최신이다.
-    if (m_streamReceivers.contains(id) && m_useSubStream.value(id, false) == subStream) {
-        return;
-    }
-    const CameraInfo info = m_registry->getCamera(id);
-    if (ok) {
-        qDebug() << "Health check OK:" << info.name << info.ip << (subStream ? "sub-stream" : "main-stream");
-    } else {
-        qWarning() << "Health check failed:" << info.name << info.ip
-                   << (subStream ? "sub-stream" : "main-stream") << ":" << error;
-    }
-    m_registry->setStreamState(id, subStream, ok ? StreamState::Ok : StreamState::Failed, ok ? QString() : error);
 }

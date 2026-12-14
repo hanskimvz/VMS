@@ -1,4 +1,6 @@
 @echo off
+:: 이 파일은 UTF-8 + CRLF 로 저장한다 (LF 로 저장하면 cmd 가 한글이 있는 줄을 잘못 끊어 읽는다).
+chcp 65001 >nul
 setlocal enabledelayedexpansion
 
 echo ========================================
@@ -9,6 +11,12 @@ echo.
 :: 설정
 set "PROJECT_DIR=%~dp0"
 set "BUILD_DIR=%PROJECT_DIR%build"
+:: 사용법: deploy.bat [빌드 폴더 이름] [quiet]
+::   빌드 폴더 이름: Release 로 빌드한 폴더 (기본 build). 예: deploy.bat build-release
+::   quiet: 끝에서 탐색기를 열지 않고 키 입력도 기다리지 않는다 (자동 실행용)
+if not "%~1"=="" set "BUILD_DIR=%PROJECT_DIR%%~1"
+set "QUIET=0"
+if /i "%~2"=="quiet" set "QUIET=1"
 set "DEPLOY_DIR=%PROJECT_DIR%deploy"
 set "EXE_NAME=VMS.exe"
 
@@ -26,11 +34,11 @@ if not exist "%WINDEPLOYQT%" (
 
 :: 빌드된 exe 확인
 if not exist "%BUILD_DIR%\%EXE_NAME%" (
-    echo [ERROR] %EXE_NAME%를 찾을 수 없습니다.
+    echo [ERROR] %BUILD_DIR%\%EXE_NAME% 를 찾을 수 없습니다.
     echo 먼저 Release 모드로 빌드하세요:
-    echo   cd build
-    echo   cmake .. -DCMAKE_BUILD_TYPE=Release
-    echo   cmake --build . --config Release
+    echo   cmake -S . -B build-release -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release
+    echo   cmake --build build-release -j8
+    echo   deploy.bat build-release
     pause
     exit /b 1
 )
@@ -51,22 +59,41 @@ if exist "%BUILD_DIR%\device_manager.exe" copy "%BUILD_DIR%\device_manager.exe" 
 if exist "%BUILD_DIR%\system_settings.exe" copy "%BUILD_DIR%\system_settings.exe" "%DEPLOY_DIR%\" >nul
 :: 엔진 (화면 없이 녹화와 카메라 이벤트 저장)
 if exist "%BUILD_DIR%\vms_engine.exe" copy "%BUILD_DIR%\vms_engine.exe" "%DEPLOY_DIR%\" >nul
+:: 엔진 API 를 확인하는 콘솔 도구 (현장 점검용)
+if exist "%BUILD_DIR%\event_monitor.exe" copy "%BUILD_DIR%\event_monitor.exe" "%DEPLOY_DIR%\" >nul
+if exist "%BUILD_DIR%\stream_tester.exe" copy "%BUILD_DIR%\stream_tester.exe" "%DEPLOY_DIR%\" >nul
 
-:: 번역 파일 (한국어, 중국어). 실행 파일은 <실행 폴더>\translations\vms_*.qm 을 읽는다.
+:: 언어 파일 (en/ko/zh.json). 실행 파일에 내장되어 있어 없어도 동작하지만,
+:: <실행 폴더>\translations\<언어>.json 이 있으면 그 값이 우선하므로 현장에서 문구를 고칠 수 있게 같이 넣는다.
 :: qtbase_*.qm 은 Qt 표준 대화상자 버튼(OK/Cancel 등)의 번역이다 (pacman 패키지 qt6-translations).
-if exist "%BUILD_DIR%\translations\*.qm" (
-    mkdir "%DEPLOY_DIR%\translations"
-    copy "%BUILD_DIR%\translations\*.qm" "%DEPLOY_DIR%\translations\" >nul
-    for %%f in (qtbase_ko.qm qtbase_zh_CN.qm) do (
-        if exist "%MINGW_BIN%\..\share\qt6\translations\%%f" copy "%MINGW_BIN%\..\share\qt6\translations\%%f" "%DEPLOY_DIR%\translations\" >nul
-    )
+:: 웹 화면 (frontend 를 npm run build 한 결과). 엔진이 실행 파일 옆의 web\ 을 API 와 같은 포트로 내려준다.
+if exist "%PROJECT_DIR%frontend\dist\index.html" (
+    xcopy "%PROJECT_DIR%frontend\dist" "%DEPLOY_DIR%\web\" /E /I /Y /Q >nul
 ) else (
-    echo [WARNING] 번역 파일이 없습니다. qt6-tools 를 설치하고 다시 빌드하세요. 영어로만 표시됩니다.
+    echo [INFO] frontend\dist not found: the web UI is not deployed. Run "npm run build" in frontend\ first.
+)
+
+mkdir "%DEPLOY_DIR%\translations"
+copy "%PROJECT_DIR%translations\*.json" "%DEPLOY_DIR%\translations\" >nul
+for %%f in (qtbase_ko.qm qtbase_zh_CN.qm) do (
+    if exist "%MINGW_BIN%\..\share\qt6\translations\%%f" copy "%MINGW_BIN%\..\share\qt6\translations\%%f" "%DEPLOY_DIR%\translations\" >nul
+)
+
+:: Analyzer 서비스 (Python 파일 하나. Ollama 가 있는 PC 에서 py analyzer_service.py 로 실행한다)
+if exist "%PROJECT_DIR%analyzer\analyzer_service.py" (
+    mkdir "%DEPLOY_DIR%\analyzer"
+    copy "%PROJECT_DIR%analyzer\analyzer_service.py" "%DEPLOY_DIR%\analyzer\" >nul
 )
 
 :: windeployqt 실행
 echo [3/6] Qt 의존성 복사 (windeployqt)...
-"%WINDEPLOYQT%" --release --no-translations --no-system-d3d-compiler --no-opengl-sw "%DEPLOY_DIR%\%EXE_NAME%"
+:: 실행 파일마다 쓰는 Qt 모듈이 다르다 (엔진: HttpServer, WebSockets, Sql. 클라이언트: Widgets, WebSockets).
+:: 전부 넘겨야 필요한 DLL 과 플러그인(sqldrivers, tls, platforms)이 빠짐없이 들어간다.
+set "DEPLOY_EXES="
+for %%f in (%EXE_NAME% vms_engine.exe device_manager.exe system_settings.exe event_monitor.exe stream_tester.exe) do (
+    if exist "%DEPLOY_DIR%\%%f" set "DEPLOY_EXES=!DEPLOY_EXES! "%DEPLOY_DIR%\%%f""
+)
+"%WINDEPLOYQT%" --release --no-translations --no-system-d3d-compiler --no-opengl-sw !DEPLOY_EXES!
 if errorlevel 1 (
     echo [WARNING] windeployqt에서 경고가 발생했습니다.
 )
@@ -154,10 +181,14 @@ echo 배포 폴더: %DEPLOY_DIR%
 echo.
 echo 다른 PC에서 실행하기 전에:
 echo 1. deploy 폴더 전체를 복사하여 사용하세요.
-echo 2. 실행 시 오류가 나면 알려주세요.
+echo 2. 엔진(vms_engine.exe)이 떠 있어야 VMS.exe 에 카메라와 영상이 나옵니다.
+echo    서비스로 등록하려면 관리자 명령 프롬프트에서:  vms_engine.exe --install
+echo    그 다음:  sc start VMSEngine     (제거:  vms_engine.exe --uninstall)
+echo 3. 실행 시 오류가 나면 알려주세요.
 echo.
 
 :: 배포 폴더 열기
-explorer "%DEPLOY_DIR%"
-
-pause
+if "%QUIET%"=="0" (
+    explorer "%DEPLOY_DIR%"
+    pause
+)

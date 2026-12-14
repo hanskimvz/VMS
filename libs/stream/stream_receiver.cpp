@@ -24,6 +24,7 @@ int StreamReceiver::interruptCallback(void* opaque) {
     return (self && self->m_abortRequested.load()) ? 1 : 0;
 }
 
+// 주소만 기억한다. 접속은 스레드가 한다(connectDirect): 닿지 않는 주소에서 부른 쪽(GUI 스레드)이 멈추지 않게.
 bool StreamReceiver::open(const QString& url, const QString& username, const QString& password) {
     QMutexLocker locker(&m_mutex);
 
@@ -33,6 +34,18 @@ bool StreamReceiver::open(const QString& url, const QString& username, const QSt
     m_url = url;
     m_username = username;
     m_password = password;
+    m_direct = true;
+    return true;
+}
+
+// 스레드에서 돈다. stop() 이 m_abortRequested 를 세우면 interrupt callback 으로 바로 풀린다
+// (그래서 여기서는 그 플래그를 지우지 않는다: start() 가 지운다).
+bool StreamReceiver::connectDirect() {
+    QMutexLocker locker(&m_mutex);
+
+    const QString url = m_url;
+    const QString username = m_username;
+    const QString password = m_password;
 
     QString fullUrl = url;
     if (!username.isEmpty() && !url.contains("@")) {
@@ -134,8 +147,24 @@ bool StreamReceiver::initDecoder() {
         return false;
     }
 
+    if (!finishDecoderSetup(codec, codecpar->width * codecpar->height)) {
+        return false;
+    }
+
+    AVStream* stream = m_formatCtx->streams[m_videoStreamIndex];
+    if (stream->avg_frame_rate.den > 0 && stream->avg_frame_rate.num > 0) {
+        m_fps = av_q2d(stream->avg_frame_rate);
+    } else if (stream->r_frame_rate.den > 0 && stream->r_frame_rate.num > 0) {
+        m_fps = av_q2d(stream->r_frame_rate);
+    } else {
+        m_fps = 25.0;
+    }
+    return true;
+}
+
+// m_codecCtx 에 코덱 파라미터를 채운 뒤의 공통 부분: 스레드 설정, 열기, 프레임과 스케일러 준비.
+bool StreamReceiver::finishDecoderSetup(const AVCodec* codec, int pixels) {
     // 채널당 디코더 스레드. 16채널 × 4 = 64개는 과하므로 서브스트림급 해상도는 2개로 제한한다.
-    int pixels = codecpar->width * codecpar->height;
     m_codecCtx->thread_count = (pixels > 1280 * 720) ? 4 : 2;
     m_codecCtx->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
     m_codecCtx->flags |= AV_CODEC_FLAG_LOW_DELAY;
@@ -148,15 +177,6 @@ bool StreamReceiver::initDecoder() {
 
     m_width = m_codecCtx->width;
     m_height = m_codecCtx->height;
-
-    AVStream* stream = m_formatCtx->streams[m_videoStreamIndex];
-    if (stream->avg_frame_rate.den > 0 && stream->avg_frame_rate.num > 0) {
-        m_fps = av_q2d(stream->avg_frame_rate);
-    } else if (stream->r_frame_rate.den > 0 && stream->r_frame_rate.num > 0) {
-        m_fps = av_q2d(stream->r_frame_rate);
-    } else {
-        m_fps = 25.0;
-    }
 
     m_frame = av_frame_alloc();
     m_frameRGB = av_frame_alloc();
@@ -232,6 +252,229 @@ bool StreamReceiver::initScaler(int width, int height, AVPixelFormat format) {
 void StreamReceiver::close() {
     QMutexLocker locker(&m_mutex);
     cleanup();
+    m_relay = false;
+    m_direct = false;
+    QMutexLocker relayLock(&m_relayMutex);
+    m_relayQueue.clear();
+    m_relayQueuedFrames = 0;
+}
+
+// ---------------------------------------------------------------------------------------------
+// 엔진 중계 입력
+
+bool StreamReceiver::openRelay() {
+    QMutexLocker locker(&m_mutex);
+    cleanup();
+    m_abortRequested = false;
+    m_url = "engine relay";
+    {
+        QMutexLocker relayLock(&m_relayMutex);
+        m_relayQueue.clear();
+        m_relayQueuedFrames = 0;
+        m_relayVideoTrack = -1;
+        m_relayWaitKeyframe = true;
+        m_relayFlushNext = false;
+    }
+    m_relay = true;
+    return true;
+}
+
+void StreamReceiver::setRelayTracks(const QList<MediaTrackInfo>& tracks) {
+    QMutexLocker relayLock(&m_relayMutex);
+    // 앞 접속의 프레임은 새 디코더로 풀 수 없다. 버린다.
+    for (auto it = m_relayQueue.begin(); it != m_relayQueue.end();) {
+        it = it->isTracks ? std::next(it) : m_relayQueue.erase(it);
+    }
+    m_relayQueuedFrames = 0;
+    m_relayVideoTrack = -1;
+    for (const MediaTrackInfo& track : tracks) {
+        if (track.kind == "video") {
+            m_relayVideoTrack = track.index;
+            break;
+        }
+    }
+    m_relayWaitKeyframe = true;
+    m_relayFlushNext = false;
+
+    RelayItem item;
+    item.isTracks = true;
+    item.tracks = tracks;
+    m_relayQueue.push_back(std::move(item));
+    m_relayWake.wakeOne();
+}
+
+void StreamReceiver::clearRelayQueue() {
+    QMutexLocker relayLock(&m_relayMutex);
+    for (auto it = m_relayQueue.begin(); it != m_relayQueue.end();) {
+        it = it->isTracks ? std::next(it) : m_relayQueue.erase(it);
+    }
+    m_relayQueuedFrames = 0;
+    m_relayWaitKeyframe = true;
+    m_relayFlushNext = true;
+}
+
+void StreamReceiver::pushRelayFrame(const MediaFrameHeader& header, const QByteArray& payload) {
+    QMutexLocker relayLock(&m_relayMutex);
+    if (header.track != m_relayVideoTrack) {
+        return;   // 오디오는 아직 쓰지 않는다
+    }
+    {
+        QMutexLocker statsLock(&m_statsMutex);
+        m_stats.framesReceived++;
+        m_stats.totalBytesReceived += payload.size();
+    }
+
+    if (header.isDiscontinuity()) {
+        // 엔진이 중간을 건너뛰었다. 앞의 것과 이어지지 않으므로 쌓인 것도 버리고 여기서 다시 시작한다.
+        for (auto it = m_relayQueue.begin(); it != m_relayQueue.end();) {
+            it = it->isTracks ? std::next(it) : m_relayQueue.erase(it);
+        }
+        m_relayQueuedFrames = 0;
+        m_relayWaitKeyframe = true;
+        m_relayFlushNext = true;
+    } else if (m_relayQueuedFrames >= RELAY_MAX_QUEUE) {
+        // 디코드가 수신을 따라가지 못한다. 쌓인 것을 버리고 다음 키프레임부터 다시 받는다.
+        for (auto it = m_relayQueue.begin(); it != m_relayQueue.end();) {
+            it = it->isTracks ? std::next(it) : m_relayQueue.erase(it);
+        }
+        m_relayQueuedFrames = 0;
+        m_relayWaitKeyframe = true;
+        m_relayFlushNext = true;
+    }
+    if (m_relayWaitKeyframe) {
+        if (!header.isKeyframe()) {
+            return;
+        }
+        m_relayWaitKeyframe = false;
+    }
+
+    RelayItem item;
+    item.header = header;
+    item.payload = payload;
+    item.flush = m_relayFlushNext;
+    m_relayFlushNext = false;
+    m_relayQueue.push_back(std::move(item));
+    ++m_relayQueuedFrames;
+    m_relayWake.wakeOne();
+}
+
+// run() 스레드에서, m_mutex 를 잡고 부른다.
+bool StreamReceiver::initRelayDecoder(const MediaTrackInfo& track) {
+    cleanup();
+
+    const AVCodec* codec = avcodec_find_decoder_by_name(track.codec.toLatin1().constData());
+    if (!codec) {
+        emit error(QString("Unsupported codec: %1").arg(track.codec));
+        return false;
+    }
+    m_codecCtx = avcodec_alloc_context3(codec);
+    if (!m_codecCtx) {
+        emit error("Failed to allocate codec context");
+        return false;
+    }
+    m_codecCtx->width = track.width;
+    m_codecCtx->height = track.height;
+    if (!track.extradata.isEmpty()) {
+        m_codecCtx->extradata = static_cast<uint8_t*>(
+            av_mallocz(static_cast<size_t>(track.extradata.size()) + AV_INPUT_BUFFER_PADDING_SIZE));
+        if (m_codecCtx->extradata) {
+            memcpy(m_codecCtx->extradata, track.extradata.constData(), static_cast<size_t>(track.extradata.size()));
+            m_codecCtx->extradata_size = static_cast<int>(track.extradata.size());
+        }
+    }
+    if (!finishDecoderSetup(codec, track.width * track.height)) {
+        cleanup();
+        return false;
+    }
+    m_fps = 0;   // 중계에서는 스트림 정보에 프레임률이 없다. 통계의 currentFps 를 쓴다.
+    return true;
+}
+
+void StreamReceiver::runRelay() {
+    AVPacket* packet = av_packet_alloc();
+    QElapsedTimer decodeTimer;
+    int statsCounter = 0;
+    bool announced = false;
+    bool firstPicture = false;
+
+    while (m_running) {
+        RelayItem item;
+        {
+            QMutexLocker relayLock(&m_relayMutex);
+            if (m_relayQueue.empty()) {
+                m_relayWake.wait(&m_relayMutex, 200);
+                continue;   // m_running 을 다시 본다
+            }
+            item = std::move(m_relayQueue.front());
+            m_relayQueue.pop_front();
+            if (!item.isTracks) {
+                --m_relayQueuedFrames;
+            }
+        }
+
+        if (item.isTracks) {
+            QMutexLocker locker(&m_mutex);
+            bool ready = false;
+            for (const MediaTrackInfo& track : std::as_const(item.tracks)) {
+                if (track.kind == "video") {
+                    ready = initRelayDecoder(track);
+                    break;
+                }
+            }
+            if (ready && !announced) {
+                announced = true;
+                emit connected();
+            }
+            continue;
+        }
+
+        int decodedFrames = -1;
+        decodeTimer.start();
+        {
+            QMutexLocker locker(&m_mutex);
+            if (!m_codecCtx) {
+                continue;   // 디코더를 만들지 못한 코덱
+            }
+            if (item.flush) {
+                avcodec_flush_buffers(m_codecCtx);
+            }
+            if (av_new_packet(packet, static_cast<int>(item.payload.size())) == 0) {
+                memcpy(packet->data, item.payload.constData(), static_cast<size_t>(item.payload.size()));
+                // 디코더는 pts 를 그림에 그대로 실어 돌려준다. 그 자리에 실제 시각을 실어 보내 그림마다 시각을 안다.
+                // 화면에 내지 않을 따라잡기 프레임은 음수로 표시한다.
+                const bool hidden = item.header.isCatchUp() && !m_showCatchUp;
+                packet->pts = hidden ? -item.header.wallClock : item.header.wallClock;
+                packet->dts = AV_NOPTS_VALUE;
+                if (item.header.isKeyframe()) {
+                    packet->flags |= AV_PKT_FLAG_KEY;
+                }
+                decodedFrames = decodePacket(packet);
+                av_packet_unref(packet);
+            }
+        }
+
+        if (decodedFrames < 0) {
+            QMutexLocker statsLock(&m_statsMutex);
+            m_stats.decodeErrors++;
+        } else if (decodedFrames > 0) {
+            if (!firstPicture) {
+                firstPicture = true;
+                qInfo() << "StreamReceiver: first picture from the engine relay," << m_width << "x" << m_height;
+            }
+            const double decodeTime = static_cast<double>(decodeTimer.elapsed());
+            QMutexLocker statsLock(&m_statsMutex);
+            m_totalDecodeTime += decodeTime;
+            if (m_stats.framesDecoded > 0) {
+                m_stats.avgDecodeTimeMs = m_totalDecodeTime / static_cast<double>(m_stats.framesDecoded);
+            }
+        }
+        if (++statsCounter >= 30) {
+            updateStats();
+            statsCounter = 0;
+        }
+    }
+
+    av_packet_free(&packet);
 }
 
 void StreamReceiver::cleanup() {
@@ -293,6 +536,22 @@ void StreamReceiver::stop() {
 }
 
 void StreamReceiver::run() {
+    if (m_relay) {
+        resetStats();
+        m_fpsTimer.restart();
+        runRelay();
+        m_running = false;
+        emit disconnected();
+        return;
+    }
+
+    if (!connectDirect()) {
+        // 까닭은 connectDirect 가 error() 로 알렸다 (stop() 으로 그만둔 경우에는 부른 쪽이 이미 듣지 않는다).
+        m_running = false;
+        emit disconnected();
+        return;
+    }
+
     AVPacket* packet = av_packet_alloc();
     QElapsedTimer decodeTimer;
     int statsCounter = 0;
@@ -443,8 +702,15 @@ int StreamReceiver::decodePacket(AVPacket* packet) {
             return count > 0 ? count : -1;
         }
 
+        if (m_relay && m_frame->pts < 0 && m_frame->pts != AV_NOPTS_VALUE) {
+            av_frame_unref(m_frame);   // 화면에 내지 않는 따라잡기 프레임
+            count++;
+            continue;
+        }
+
         VideoFrame outFrame;
         outFrame.image = convertToQImage(m_frame);
+        outFrame.wallClockMs = (m_relay && m_frame->pts != AV_NOPTS_VALUE) ? m_frame->pts : 0;
         outFrame.pts = m_frame->pts;
         outFrame.dts = m_frame->pkt_dts;
         outFrame.isKeyFrame = (m_frame->flags & AV_FRAME_FLAG_KEY) != 0;

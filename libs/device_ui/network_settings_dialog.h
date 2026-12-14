@@ -13,13 +13,13 @@
 #include <QTextEdit>
 #include <QProgressBar>
 
-#include "onvif_client.h"
+#include "onvif_gateway.h"
 
 class NetworkSettingsDialog : public QDialog {
     Q_OBJECT
 
 public:
-    explicit NetworkSettingsDialog(OnvifClient* onvifClient, QWidget* parent = nullptr);
+    explicit NetworkSettingsDialog(OnvifGateway* onvifClient, QWidget* parent = nullptr);
     ~NetworkSettingsDialog() = default;
 
     void setDeviceInfo(const QString& ip, const QString& serviceUrl, 
@@ -43,7 +43,7 @@ private:
     QString prefixToSubnetMask(int prefix) const;
     int subnetMaskToPrefix(const QString& mask) const;
 
-    OnvifClient* m_onvifClient;
+    OnvifGateway* m_onvifClient;
     QString m_deviceServiceUrl;
     QString m_currentInterfaceToken;
     
@@ -75,6 +75,7 @@ private:
     // Apply 가 SetNetworkInterfaces 와 SetNetworkDefaultGateway 두 요청을 보내면
     // networkSettingsChanged 도 두 번 온다. 두 번째가 올 때까지 결과 안내를 미룬다.
     bool m_gatewayPending = false;
+    QString m_deviceGateway;          // 카메라가 알려 준 게이트웨이 (GetNetworkDefaultGateway)
     bool m_pendingRebootNeeded = false;
 };
 

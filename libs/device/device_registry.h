@@ -5,7 +5,7 @@
 #include <QMap>
 #include <QList>
 #include <memory>
-#include "camera.h"
+#include "camera_directory.h"
 
 class Database;
 
@@ -13,8 +13,9 @@ class Database;
 // 조회는 메모리(m_cameras)에서 한다. FFmpeg 에 의존하지 않는다.
 //
 // 스트림 상태(mainStreamState 등)는 저장되지 않는 런타임 값이다. 이 클래스는 값을 보관하고
-// 변경을 알리기만 하며, 실제 확인은 StreamManager(stream 라이브러리)가 해서 setStreamState 로 써 넣는다.
-class DeviceRegistry : public QObject {
+// 변경을 알리기만 한다. 실제 확인은 엔진에서는 RecordManager(메인)와 StreamHealthMonitor 가,
+// device_manager.exe 에서는 StreamManager 가 해서 setStreamState 로 써 넣는다.
+class DeviceRegistry : public CameraDirectory {
     Q_OBJECT
 
 public:
@@ -37,19 +38,18 @@ public:
     bool removeCamera(const QString& id);
     bool updateCamera(const CameraInfo& info);
 
-    bool contains(const QString& id) const;
-    CameraInfo getCamera(const QString& id) const;
-    QList<CameraInfo> getAllCameras() const;
-    int cameraCount() const;
+    bool contains(const QString& id) const override;
+    CameraInfo getCamera(const QString& id) const override;
+    QList<CameraInfo> getAllCameras() const override;
+    int cameraCount() const override;
 
     // 메인 또는 서브 스트림의 마지막 확인 결과를 기록하고 status 를 다시 계산한다.
     void setStreamState(const QString& id, bool subStream, StreamState state, const QString& error);
+    // 이 카메라의 녹화 세션이 생겼다 / 없어졌다 (RecordManager). 바뀌면 cameraStatusChanged 를 낸다.
+    // error: 녹화 파일을 쓰지 못하는 사유 (recording 이 false 일 때만 뜻이 있다).
+    void setRecording(const QString& id, bool recording, const QString& error = QString());
 
-signals:
-    void cameraAdded(const QString& id);
-    void cameraRemoved(const QString& id);
-    void cameraUpdated(const QString& id);
-    void cameraStatusChanged(const QString& id, CameraStatus status);
+    // 시그널(cameraAdded / Removed / Updated / StatusChanged)은 CameraDirectory 에 선언되어 있다.
 
 private:
     std::unique_ptr<Database> m_database;

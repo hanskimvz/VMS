@@ -1,5 +1,6 @@
 #include "record_session.h"
 #include "app_settings.h"
+#include "stream_hub.h"
 #include <QDebug>
 #include <QDir>
 #include <QFileInfo>
@@ -35,6 +36,39 @@ QString withCredentials(const QString& url, const QString& username, const QStri
         + url.mid(protoEnd + 3);
 }
 
+// Annex B 바이트열에서 첫 슬라이스(VCL NAL) 앞에 SPS 가 있는지 본다.
+bool hasParameterSets(AVCodecID codec, const uint8_t* data, int size) {
+    for (int i = 0; i + 3 < size; ++i) {
+        if (data[i] != 0 || data[i + 1] != 0) {
+            continue;
+        }
+        int header = -1;
+        if (data[i + 2] == 1) {
+            header = i + 3;
+        } else if (data[i + 2] == 0 && i + 4 < size && data[i + 3] == 1) {
+            header = i + 4;
+        }
+        if (header < 0 || header >= size) {
+            continue;
+        }
+        if (codec == AV_CODEC_ID_H264) {
+            const int type = data[header] & 0x1f;
+            if (type == 7) return true;                 // SPS
+            if (type >= 1 && type <= 5) return false;   // 슬라이스가 먼저 나왔다
+        } else {
+            const int type = (data[header] >> 1) & 0x3f;
+            if (type == 33) return true;                // SPS
+            if (type < 32) return false;                // VCL
+        }
+        i = header;
+    }
+    return false;
+}
+
+bool isAnnexB(const uint8_t* data, int size) {
+    return size >= 4 && data[0] == 0 && data[1] == 0 && (data[2] == 1 || (data[2] == 0 && data[3] == 1));
+}
+
 } // namespace
 
 RecordSession::RecordSession(const Config& config, QObject* parent)
@@ -65,8 +99,12 @@ int RecordSession::interruptCallback(void* opaque) {
 }
 
 void RecordSession::run() {
+    m_liveClock.start();
     while (!m_abortRequested) {
         QString error;
+        if (m_config.hub) {
+            m_config.hub->setState(m_config.hubKey, "connecting");
+        }
         if (openInput(&error)) {
             readLoop(&error);
         }
@@ -77,6 +115,9 @@ void RecordSession::run() {
             break;
         }
         emit disconnected(m_config.cameraId, error);
+        if (m_config.hub) {
+            m_config.hub->setState(m_config.hubKey, "reconnecting", error);
+        }
 
         for (int waited = 0; waited < RETRY_DELAY_MS && !m_abortRequested; waited += 100) {
             msleep(100);
@@ -119,6 +160,7 @@ bool RecordSession::openInput(QString* error) {
     const AVOutputFormat* mkv = av_guess_format("matroska", nullptr, nullptr);
     m_videoIndex = -1;
     m_hasAudio = false;
+    m_liveAudioIndex = -1;
     m_streamMap.assign(m_input->nb_streams, -1);
     m_isMetadata.assign(m_input->nb_streams, false);
     m_metadataSeen = false;
@@ -135,6 +177,9 @@ bool RecordSession::openInput(QString* error) {
             m_streamMap[i] = nextOut++;
             summary << QString("video %1 %2x%3").arg(codecName).arg(par->width).arg(par->height);
         } else if (par->codec_type == AVMEDIA_TYPE_AUDIO && !m_hasAudio) {
+            if (m_liveAudioIndex < 0) {
+                m_liveAudioIndex = static_cast<int>(i);
+            }
             // MKV 에 그대로 담을 수 있는 오디오만 담는다. 아니면 영상만 녹화한다.
             if (mkv && avformat_query_codec(mkv, par->codec_id, FF_COMPLIANCE_NORMAL) == 1) {
                 m_hasAudio = true;
@@ -156,6 +201,7 @@ bool RecordSession::openInput(QString* error) {
     }
 
     emit connected(m_config.cameraId, summary.join(", "));
+    publishTracks();
     return true;
 }
 
@@ -183,26 +229,38 @@ void RecordSession::readLoop(QString* error) {
         }
 
         const int index = packet->stream_index;
-        bool ok = true;
-        if (index >= 0 && index < static_cast<int>(m_streamMap.size())) {
+        // 중계를 먼저 한다. 디스크 쓰기가 느려져도 라이브가 그만큼 늦어지지 않는다.
+        if (m_config.hub && (index == m_videoIndex || index == m_liveAudioIndex)) {
+            publishPacket(packet);
+        }
+        if (m_config.record && index >= 0 && index < static_cast<int>(m_streamMap.size())) {
             if (m_isMetadata[index]) {
                 handleMetadataPacket(packet);
             } else if (m_streamMap[index] >= 0) {
-                ok = handleMediaPacket(packet, error);
+                handleMediaPacket(packet);
             }
         }
         av_packet_unref(packet);
-
-        if (!ok) {
-            break;
-        }
     }
 
     av_packet_free(&packet);
 }
 
-bool RecordSession::handleMediaPacket(AVPacket* packet, QString* error) {
+// 디스크에 쓰지 못해도 접속은 끊지 않는다. 예전에는 쓰기 실패가 "카메라 끊김"으로 처리되어
+// 5초마다 다시 붙었다 끊기기를 되풀이했고, 그동안 라이브도 함께 끊겼다.
+void RecordSession::onWriteFailed(const QString& reason) {
+    m_writeRetryClock.restart();
+    if (!m_writeFailed) {
+        m_writeFailed = true;
+        emit recordingFailed(m_config.cameraId, reason);
+    }
+}
+
+void RecordSession::handleMediaPacket(AVPacket* packet) {
     const bool videoKeyframe = packet->stream_index == m_videoIndex && (packet->flags & AV_PKT_FLAG_KEY);
+    if (m_writeFailed && !m_writer.isOpen() && m_writeRetryClock.elapsed() < WRITE_RETRY_MS) {
+        return;   // 조금 뒤에 다시 열어 본다
+    }
 
     // 세그먼트는 영상 키프레임에서만 나눈다. 그래야 각 파일이 처음부터 단독으로 재생된다.
     if (m_writer.isOpen() && videoKeyframe
@@ -211,14 +269,112 @@ bool RecordSession::handleMediaPacket(AVPacket* packet, QString* error) {
     }
     if (!m_writer.isOpen()) {
         if (!videoKeyframe) {
-            return true;   // 첫 키프레임을 기다린다
+            return;   // 첫 키프레임을 기다린다
         }
-        if (!startSegment(error)) {
-            return false;
+        QString error;
+        if (!startSegment(&error)) {
+            onWriteFailed(error);
+            return;
         }
     }
 
-    return m_writer.write(packet, m_input->streams[packet->stream_index], error);
+    QString error;
+    if (!m_writer.write(packet, m_input->streams[packet->stream_index], &error)) {
+        finishSegment();
+        onWriteFailed(error);
+        return;
+    }
+    ++m_segmentPackets;
+    if (m_writeFailed && m_segmentClock.elapsed() >= WRITE_HEALTHY_MS) {
+        m_writeFailed = false;
+        emit recordingResumed(m_config.cameraId);
+    }
+}
+
+// 라이브 트랙 번호는 고정이다: 0 = 영상, 1 = 오디오(있을 때).
+void RecordSession::publishTracks() {
+    if (!m_config.hub) {
+        return;
+    }
+    QList<MediaTrackInfo> tracks;
+    const auto extradataOf = [](const AVCodecParameters* par) {
+        return par->extradata_size > 0
+            ? QByteArray(reinterpret_cast<const char*>(par->extradata), par->extradata_size) : QByteArray();
+    };
+
+    const AVCodecParameters* video = m_input->streams[m_videoIndex]->codecpar;
+    MediaTrackInfo videoTrack;
+    videoTrack.index = 0;
+    videoTrack.kind = "video";
+    videoTrack.codec = avcodec_get_name(video->codec_id);
+    videoTrack.width = video->width;
+    videoTrack.height = video->height;
+    videoTrack.extradata = extradataOf(video);
+    tracks.append(videoTrack);
+
+    if (m_liveAudioIndex >= 0) {
+        const AVCodecParameters* audio = m_input->streams[m_liveAudioIndex]->codecpar;
+        MediaTrackInfo audioTrack;
+        audioTrack.index = 1;
+        audioTrack.kind = "audio";
+        audioTrack.codec = avcodec_get_name(audio->codec_id);
+        audioTrack.sampleRate = audio->sample_rate;
+        audioTrack.channels = audio->ch_layout.nb_channels;
+        audioTrack.extradata = extradataOf(audio);
+        tracks.append(audioTrack);
+    }
+
+    // 재접속하면 카메라의 pts 는 새로 시작한다. 연결 안에서 pts 가 뒤로 가지 않도록 이어 붙일 자리를 정한다.
+    m_livePtsStarted = false;
+    m_livePtsBaseUs = qMax(m_liveLastPtsUs + 1, m_liveClock.nsecsElapsed() / 1000);
+
+    m_config.hub->setTracks(m_config.hubKey, tracks);
+    m_config.hub->setState(m_config.hubKey, "streaming");
+}
+
+void RecordSession::publishPacket(const AVPacket* packet) {
+    if (packet->size <= 0) {
+        return;
+    }
+    const AVStream* stream = m_input->streams[packet->stream_index];
+    const bool video = packet->stream_index == m_videoIndex;
+
+    auto media = std::make_shared<MediaPacket>();
+    media->track = video ? 0 : 1;
+    media->video = video;
+    media->keyframe = packet->flags & AV_PKT_FLAG_KEY;
+    media->wallClockMs = QDateTime::currentMSecsSinceEpoch();
+
+    const int64_t rawPts = packet->pts != AV_NOPTS_VALUE ? packet->pts : packet->dts;
+    if (rawPts == AV_NOPTS_VALUE) {
+        media->ptsUs = m_liveLastPtsUs + 1;
+    } else {
+        const qint64 ptsUs = av_rescale_q(rawPts, stream->time_base, AVRational{1, 1000000});
+        if (!m_livePtsStarted) {
+            m_livePtsStarted = true;
+            m_livePtsOriginUs = ptsUs;
+        }
+        media->ptsUs = qMax<qint64>(0, m_livePtsBaseUs + (ptsUs - m_livePtsOriginUs));
+    }
+    m_liveLastPtsUs = qMax(m_liveLastPtsUs, media->ptsUs);
+
+    // 받는 쪽이 어느 키프레임에서든 디코드를 시작할 수 있게, 키프레임에 파라미터 세트가 없으면 앞에 붙인다.
+    // (RTSP 로 받은 H.264/H.265 는 Annex B 이고, 카메라 대부분은 키프레임마다 SPS/PPS 를 함께 보낸다.)
+    const AVCodecParameters* par = stream->codecpar;
+    const bool needsCheck = video && media->keyframe && par->extradata_size > 0
+        && (par->codec_id == AV_CODEC_ID_H264 || par->codec_id == AV_CODEC_ID_HEVC)
+        && isAnnexB(par->extradata, par->extradata_size)
+        && isAnnexB(packet->data, packet->size)
+        && !hasParameterSets(par->codec_id, packet->data, packet->size);
+    if (needsCheck) {
+        media->payload.reserve(par->extradata_size + packet->size);
+        media->payload.append(reinterpret_cast<const char*>(par->extradata), par->extradata_size);
+        media->payload.append(reinterpret_cast<const char*>(packet->data), packet->size);
+    } else {
+        media->payload = QByteArray(reinterpret_cast<const char*>(packet->data), packet->size);
+    }
+
+    m_config.hub->publish(m_config.hubKey, media);
 }
 
 void RecordSession::handleMetadataPacket(const AVPacket* packet) {
@@ -279,6 +435,7 @@ bool RecordSession::startSegment(QString* error) {
         return false;
     }
     m_segmentClock.start();
+    m_segmentPackets = 0;
 
     if (m_config.dumpMetadata) {
         QString dumpPath = m_segment.filePath;
@@ -300,6 +457,12 @@ void RecordSession::finishSegment() {
     m_writer.close();
     if (m_metadataDump.isOpen()) {
         m_metadataDump.close();
+    }
+    if (m_segmentPackets == 0) {
+        // 디스크가 가득 차면 파일은 열리고 첫 쓰기에서 실패한다. 다시 시도할 때마다 빈 녹화가 쌓이지 않게 한다.
+        QFile::remove(m_segment.filePath);
+        emit segmentDiscarded(m_segment);
+        return;
     }
     m_segment.endTime = QDateTime::currentDateTimeUtc();
     m_segment.fileSize = QFileInfo(m_segment.filePath).size();

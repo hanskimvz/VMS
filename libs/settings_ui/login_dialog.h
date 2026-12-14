@@ -4,7 +4,7 @@
 #include <QDialog>
 #include "user_account.h"
 
-class Database;
+class UserStore;
 class QLabel;
 class QLineEdit;
 class QPushButton;
@@ -15,7 +15,7 @@ class LoginDialog : public QDialog {
     Q_OBJECT
 
 public:
-    explicit LoginDialog(Database* database, QWidget* parent = nullptr);
+    explicit LoginDialog(UserStore* database, QWidget* parent = nullptr);
 
     // true 면 관리자만 통과시킨다 (system_settings.exe).
     void setAdministratorOnly(bool on) { m_administratorOnly = on; }
@@ -27,7 +27,7 @@ public:
 private:
     void showError(const QString& message);
 
-    Database* m_database;
+    UserStore* m_database;
     UserAccount m_user;
     bool m_administratorOnly = false;
     int m_failedAttempts = 0;

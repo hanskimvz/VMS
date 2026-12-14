@@ -2,6 +2,7 @@
 #define DEVICE_DISCOVERY_H
 
 #include <QObject>
+#include "discovery_gateway.h"
 #include <QUdpSocket>
 #include <QTimer>
 #include <QHostAddress>
@@ -9,20 +10,11 @@
 #include <QSet>
 #include <QString>
 
-struct DiscoveredDevice {
-    QString ip;
-    QString name;
-    QString model;
-    QString manufacturer;
-    QString serviceUrl;
-    QString discoveryType;  // "mDNS", "UPnP"
-    int port = 0;
-};
 
 // mDNS 와 SSDP(UPnP) 로 카메라 후보를 찾는다.
 // ONVIF WS-Discovery 는 OnvifClient::discover() 가 담당한다.
 // 프로브는 사용 가능한 모든 IPv4 인터페이스(또는 지정한 인터페이스)로 각각 보낸다.
-class DeviceDiscovery : public QObject {
+class DeviceDiscovery : public DiscoveryGateway {
     Q_OBJECT
 
 public:
@@ -30,18 +22,13 @@ public:
     ~DeviceDiscovery();
 
     // 다음 startDiscovery 부터 쓸 프로토콜을 고른다. 기본은 둘 다. 둘 다 끄고 시작하면 바로 discoveryFinished 가 난다.
-    void setProtocols(bool mdns, bool ssdp) { m_mdnsEnabled = mdns; m_ssdpEnabled = ssdp; }
+    void setProtocols(bool mdns, bool ssdp) override { m_mdnsEnabled = mdns; m_ssdpEnabled = ssdp; }
 
     // localAddresses 가 비어 있으면 모든 인터페이스를 쓴다.
-    void startDiscovery(int timeout = 5000, const QList<QHostAddress>& localAddresses = QList<QHostAddress>());
-    void stopDiscovery();
-    bool isDiscovering() const { return m_discovering; }
-
-signals:
-    void deviceDiscovered(const DiscoveredDevice& device);
-    void discoveryFinished();
-    void info(const QString& message);
-    void error(const QString& message);
+    void startDiscovery(int timeout = 5000, const QList<QHostAddress>& localAddresses = QList<QHostAddress>()) override;
+    void stopDiscovery() override;
+    bool isDiscovering() const override { return m_discovering; }
+    void requestInterfaces() override;
 
 private slots:
     void onMdnsReadyRead();

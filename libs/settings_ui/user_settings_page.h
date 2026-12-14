@@ -6,22 +6,23 @@
 
 #include <QList>
 
-class Database;
+class EngineClient;
+struct ApiResult;
 class QCheckBox;
 class QLabel;
 class QPushButton;
 class QTableWidget;
 
 // 사용자와 로그인 설정.
-// "로그인 요구" 체크는 다른 페이지처럼 Apply 로 저장되지만, 사용자 추가·수정·삭제는 누르는 즉시 DB 에 반영된다.
-// 로그인을 요구하는 동안에는 로그인할 수 있는 관리자가 한 명은 남도록 막는다(스스로 잠그지 않게).
+// "로그인 요구" 체크는 다른 페이지처럼 Apply 로 저장되지만, 사용자 추가·수정·삭제는 누르는 즉시 엔진에 보낸다
+// (GET/POST/PUT/DELETE /users). 이름 중복, 마지막 관리자 보호 같은 규칙은 엔진이 검사하고 여기서는 그 답을 보여 준다.
 class UserSettingsPage : public SettingsPage {
     Q_OBJECT
 
 public:
     explicit UserSettingsPage(QWidget* parent = nullptr);
 
-    void setDatabase(Database* database);
+    void setEngineClient(EngineClient* client);
     // 지금 로그인한 사용자. 자기 자신은 지우지 못하게 한다. 로그인 없이 쓰는 중이면 빈 값.
     void setCurrentUser(const UserAccount& user);
 
@@ -36,15 +37,18 @@ private slots:
     void onSelectionChanged();
 
 private:
-    void refreshUsers();
+    void refreshUsers();     // 엔진에서 목록을 다시 받는다
+    void showUsers();        // m_users 를 표에 그린다
     UserAccount selectedUser() const;
-    // except 를 뺀 나머지 중에 로그인할 수 있는(사용 중이고 비밀번호가 있는) 관리자가 있는가.
-    bool hasOtherLoginAdmin(const QString& exceptId) const;
-    bool databaseReady() const;
-    bool loginRequired() const;
+    bool engineReady() const;
+    // 대화상자를 열고, 확인하면 엔진에 보낸다. 엔진이 거절하면 이유를 보여 주고 입력한 내용으로 다시 연다.
+    void editUser(const UserAccount& draft);
+    // 엔진이 거절한 이유를 사용자에게 보여 줄 문장으로.
+    QString errorText(const ApiResult& result, const QString& username) const;
     static QString roleText(UserRole role);
 
-    Database* m_database = nullptr;
+    EngineClient* m_client = nullptr;
+    int m_listSerial = 0;
     UserAccount m_currentUser;
     QList<UserAccount> m_users;
 

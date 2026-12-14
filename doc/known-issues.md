@@ -1,32 +1,35 @@
 # 알려진 이슈
 
-마지막 갱신: 2026‑09‑06. 리뷰(2026‑09‑06)에서 나온 결함 중 **수정된 것은 아래 "수정 완료"로 옮기고, 남은 것만 표에 둔다.**
+마지막 갱신: 2026‑12‑12 ("남은 이슈"를 지금 코드와 대조해 다시 적음; "수정 완료"는 2026‑09‑06 그대로). 리뷰(2026‑09‑06)에서 나온 결함 중 **수정된 것은 아래 "수정 완료"로 옮기고, 남은 것만 표에 둔다.**
 
 ## 남은 이슈
 
 ### 설계 재고
 
-| # | 이슈 | 위치 | 설명 |
+2026‑12‑12 에 지금 코드와 대조해 다시 적었다. 라이브가 엔진 중계로 바뀌면서(2026‑12) R1~R3 은 대부분 사라졌다.
+
+| # | 이슈 | 위치 | 지금 상태 |
 |---|------|------|------|
-| R1 | `StreamReceiver::open()`이 호출 스레드에서 블로킹 | `stream_receiver.cpp` `open()`, `stream_manager.cpp` `startStream()` | 타임아웃(5초)과 interrupt callback 으로 상한은 생겼지만 여전히 GUI 스레드에서 접속한다. 레이아웃 전환 시 카메라 수 × 최대 5초 프리즈. "상시 채널 세션" 작업에서 워커로 옮긴다 |
-| R2 | 레이아웃 전환마다 전 채널 RTSP 재접속 | `main_window.cpp` `updateStreamsForLayout()` | 메인↔서브 전환을 위해 모든 세션을 끊고 다시 연다. 그리드 슬롯은 유지되도록 고쳤지만 재접속 자체는 남아 있다. 카메라 세션 한도(503) 유발 가능 |
-| R3 | 자동 재접속 없음 | `stream_manager.cpp` | 끊김은 감지해 해당 스트림을 Failed 로 표시하고 상태바에 알리지만 라이브 뷰는 다시 붙지 않는다 (헬스 체크만 재실행) |
-| R4 | 스케일링이 GUI 스레드 | `video_widget.cpp` `updateDisplay()` | 위젯당 33ms마다 `SmoothTransformation`. 16채널에서 UI 반응성 저하. 리시버 스레드에서 목표 크기로 `sws_scale` 하거나 GPU 렌더링으로 |
-| R5 | DB 비밀번호 평문 | `database.cpp` | 개인용이면 감수 가능. 제품화 시 DPAPI 등 검토 |
-| R6 | 게이트웨이 미조회 | `onvif_client.cpp`, `network_settings_dialog.cpp` | `GetNetworkDefaultGateway` 응답을 처리하지 않아 게이트웨이 칸이 항상 빈다 (DHCP 주소 표시는 고침) |
-| R7 | Media2 전용 카메라 | `onvif_client.cpp` `parseServicesResponse()` | ver10 media 가 없으면 Media2 URL 로 폴백하지만 ver10 `GetProfiles` 가 실패할 수 있다. Media2 `GetProfiles` 구현 필요 |
-| R8 | Basic 인증 선제 전송 제거는 동작 변경 | `onvif_client.cpp` | WS‑Security 다이제스트와 401 챌린지 응답만 남겼다. 401 을 보내지 않고 Basic 만 받는 카메라가 있다면 실카메라로 확인 필요 |
-| R9 | 카메라 트리의 온라인 아이콘은 "도달 가능" 뜻 | `camera_tree.cpp` | 스트리밍 여부는 우클릭 메뉴(Start/Stop)에만 반영. 두 상태를 UI 에서 구분해 보여주는 것은 미구현 |
+| R1 | `StreamReceiver::open()`이 호출 스레드에서 블로킹 | `stream_receiver.cpp`, `add_camera_dialog.cpp` 의 미리보기 | **해소(2026‑12‑12).** `open(url)` 은 주소만 기억하고 바로 돌아오며, 접속은 `start()` 뒤에 리시버 스레드가 한다(`connectDirect`). 결과는 `connected()` 또는 `error()` + `disconnected()` 로 온다. 닿지 않는 주소에서 `open()` + `start()` 0 ms, 5초 뒤 오류; 접속 도중의 `stop()` 25 ms. 라이브와 재생은 전부터 중계 모드(`openRelay()`)만 쓴다 |
+| R2 | 레이아웃 전환마다 전 채널 RTSP 재접속 | `main_window.cpp` `syncLiveStreams()` | **해소.** 클라이언트는 엔진에 WebSocket 으로 붙고, 카메라와의 RTSP 세션은 엔진이 유지한다(녹화 중인 메인 스트림은 공유, 서브는 마지막 시청자가 떠나고 10초 뒤에 닫는다). 메인↔서브 전환 때 다시 붙는 것은 엔진과의 중계 연결뿐이다 |
+| R3 | 자동 재접속 없음 | `stream_manager.cpp`, `media_stream.cpp` | **해소.** 중계 연결은 2초마다 스스로 다시 시도하고, 엔진의 세션은 5초 뒤에 카메라에 다시 붙는다. 셀에는 그동안의 상태(접속 중 / 카메라 재접속 중 / 엔진 끊김)가 표시된다 |
+| R4 | 스케일링이 GUI 스레드 | `video_widget.cpp` `updateDisplay()` | **남아 있지만 작다(2026‑12‑12 측정).** `QImage::scaled(Smooth)` 한 번이 2560×1440 → 1600×900 에서 1.9 ms, 640×360 → 530×298 에서 0.25 ms, 1920×1080 → 400×225 에서 0.28 ms 다(이 PC, -O2). 30 fps 로 치면 1분할 메인 스트림은 GUI 스레드의 6 % 쯤, 16분할 서브 스트림은 0.2 ms × 16 × 30 = 10 % 쯤이다. 리시버 스레드로 옮기는 일은 16채널 실측에서 UI 가 실제로 느릴 때 한다. **16채널 실측(2026‑12‑14, 가상 카메라 16대, 서브 스트림 800×450 H.264 30 fps, 16분할, 20코어 PC, Debug 빌드):** VMS.exe 전체가 코어 1.5~2개분(전체 CPU 의 7~10 %), 그중 GUI 스레드는 20~22 %, 디코드 스레드는 채널마다 6~10 % 였고 엔진은 10~20 % 였다. 전체 화면(1920×1080)에서도 GUI 스레드는 20 % 였다. 따라서 지금은 옮기지 않는다. 더 큰 비용은 따로 있다: 리시버 스레드가 프레임마다 RGB32 `QImage` 를 복사해 넘긴다(1440p 는 장당 14.7 MB) |
+| R5 | DB 비밀번호 평문 | `camera_store.cpp` | 그대로. 카메라 비밀번호는 `config.db` 에 평문이다(API 응답에는 나가지 않는다). 제품화 때 DPAPI 등 검토 |
+| R6 | 게이트웨이 미조회 | `onvif_client.cpp`, `network_settings_dialog.cpp` | **고침(2026‑12‑12).** `GetNetworkDefaultGateway` 의 응답을 읽어 네트워크 설정 대화상자의 게이트웨이 칸에 넣는다. 다만 시험 카메라(NS304HD / NS6104HD)는 이 요청을 구현하지 않아(400 "not implemented") 칸이 여전히 비고, 로그에 "알려 주지 않았다"고 나온다. 응답하는 카메라로는 확인하지 못했다(흉내 서버로만) |
+| R7 | Media2 전용 카메라 | `onvif_client.cpp` | 고침(가짜 서버로만 확인). `GetProfiles` / `GetStreamUri`를 ver10 Media 로 먼저 묻고, 오류이거나 프로파일이 0개면 같은 주소에 Media2(ver20) 형식으로 한 번 더 묻는다. Media2 만 있는 실제 카메라가 없어 실물로는 확인하지 못했다 |
+| R8 | Basic 인증 선제 전송 제거는 동작 변경 | `onvif_client.cpp` | 그대로. 401 을 보내지 않고 Basic 만 받는 카메라가 있다면 실카메라로 확인 필요 |
+| R9 | 카메라 트리의 온라인 아이콘은 "도달 가능" 뜻 | `camera_tree.cpp` | 부분 해소. 트리의 상태는 엔진이 알려 주는 스트림 상태(녹화 세션 / 헬스 체크)이고, 화면에 실제로 나오고 있는지는 라이브 셀의 상태 글자로 본다 |
+
+엔진 쪽에서 새로 생긴 "아직 하지 않은 것"은 `doc/engine-architecture.md` 의 진행표와 코드의 `TODO(analyzer)` / `TODO(search)` 에 있다.
 
 ### 컴파일되지만 연결되지 않은 코드
 
 | 클래스/함수 | 상태 |
 |-------------|------|
-| `Recorder` | 2026‑12‑06 삭제. `libs/record` 의 `RecordSession` + `SegmentWriter` 가 대신한다 |
-| `VideoDecoder` | 미사용. `StreamReceiver`가 자체 디코드 |
-| `PtzControl` | 미사용. `MainWindow`에 배치되지 않음 |
-| `Database::saveRecording` 등 recordings 관련 | 호출 없음 |
+| `Recorder`, `VideoDecoder`, `PlaybackController` | 삭제됨 (2026‑12). 녹화는 `libs/record`, 재생은 엔진의 `libs/playback` 이 한다 |
+| `PtzControl` | 연결됨(2026‑12‑12). 라이브 칸의 오른쪽 클릭 메뉴 "PTZ 조작". 실제 PTZ 카메라로는 확인하지 못했다 |
 | `MainWindow::onAddCamera`, `onDiscoverCameras` | 메뉴바가 숨겨져 호출 경로 없음 |
+| "녹화 일정" 탭 | 카메라별 녹화 켜기/끄기와 주간(요일 × 시간) 일정이 있다. 이벤트 녹화는 없다 |
 
 ## 수정 완료 (2026‑09‑06)
 

@@ -7,7 +7,7 @@
 #include <QStringList>
 
 DeviceRegistry::DeviceRegistry(QObject* parent)
-    : QObject(parent)
+    : CameraDirectory(parent)
     , m_database(std::make_unique<Database>())
 {
 }
@@ -23,7 +23,7 @@ bool DeviceRegistry::initialize(const QString& dbPath) {
         return false;
     }
 
-    const QList<CameraInfo> cameras = m_database->loadCameras();
+    const QList<CameraInfo> cameras = m_database->cameras()->loadCameras();
     for (const CameraInfo& cam : cameras) {
         m_cameras.insert(cam.id, cam);
     }
@@ -36,7 +36,8 @@ static bool persistedFieldsDiffer(const CameraInfo& a, const CameraInfo& b) {
         || a.manufacturer != b.manufacturer || a.firmwareVersion != b.firmwareVersion
         || a.ip != b.ip || a.port != b.port || a.username != b.username || a.password != b.password
         || a.rtspUrl != b.rtspUrl || a.rtspUrlSub != b.rtspUrlSub || a.onvifPath != b.onvifPath
-        || a.type != b.type || a.recording != b.recording;
+        || a.type != b.type || a.recording != b.recording || a.recordEnabled != b.recordEnabled || a.recordSchedule != b.recordSchedule || a.analysisEnabled != b.analysisEnabled
+        || a.captureIntervalSeconds != b.captureIntervalSeconds || a.group != b.group;
 }
 
 bool DeviceRegistry::reload() {
@@ -44,7 +45,7 @@ bool DeviceRegistry::reload() {
         return false;
     }
 
-    const QList<CameraInfo> rows = m_database->loadCameras();
+    const QList<CameraInfo> rows = m_database->cameras()->loadCameras();
     QStringList added, updated, removed;
     QSet<QString> seen;
 
@@ -83,7 +84,7 @@ QString DeviceRegistry::addCamera(const CameraInfo& info) {
     }
 
     m_cameras.insert(newInfo.id, newInfo);
-    m_database->saveCamera(newInfo);
+    m_database->cameras()->saveCamera(newInfo);
 
     emit cameraAdded(newInfo.id);
     return newInfo.id;
@@ -95,7 +96,7 @@ bool DeviceRegistry::removeCamera(const QString& id) {
     }
 
     m_cameras.remove(id);
-    m_database->removeCamera(id);
+    m_database->cameras()->removeCamera(id);
 
     emit cameraRemoved(id);
     return true;
@@ -116,7 +117,7 @@ bool DeviceRegistry::updateCamera(const CameraInfo& info) {
     updated.status = updated.deriveStatus();
 
     m_cameras[info.id] = updated;
-    m_database->saveCamera(updated);
+    m_database->cameras()->saveCamera(updated);
 
     emit cameraUpdated(info.id);
     return true;
@@ -136,6 +137,16 @@ QList<CameraInfo> DeviceRegistry::getAllCameras() const {
 
 int DeviceRegistry::cameraCount() const {
     return m_cameras.count();
+}
+
+void DeviceRegistry::setRecording(const QString& id, bool recording, const QString& error) {
+    auto it = m_cameras.find(id);
+    if (it == m_cameras.end() || (it->recording == recording && it->recordError == error)) {
+        return;
+    }
+    it->recording = recording;
+    it->recordError = error;
+    emit cameraStatusChanged(id, it->status);
 }
 
 void DeviceRegistry::setStreamState(const QString& id, bool subStream, StreamState state, const QString& error) {

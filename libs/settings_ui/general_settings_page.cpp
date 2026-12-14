@@ -1,5 +1,4 @@
 #include "general_settings_page.h"
-#include "app_language.h"
 #include "app_settings.h"
 
 #include <QCheckBox>
@@ -25,24 +24,24 @@ GeneralSettingsPage::GeneralSettingsPage(QWidget* parent)
     layout->setSpacing(15);
 
     // --- System ---
-    QGroupBox* systemGroup = createGroup(tr("System"), this);
+    QGroupBox* systemGroup = createGroup(tr("general_settings_page.system"), this);
     auto* systemForm = new QFormLayout(systemGroup);
     systemForm->setContentsMargins(15, 20, 15, 15);
     systemForm->setSpacing(10);
 
     m_systemNameEdit = new QLineEdit(systemGroup);
     m_systemNameEdit->setMaxLength(64);
-    m_systemNameEdit->setPlaceholderText(tr("e.g. Main Office"));
-    m_systemNameEdit->setToolTip(tr("Shown in the window title to tell this installation apart from others."));
-    systemForm->addRow(tr("System name:"), m_systemNameEdit);
+    m_systemNameEdit->setPlaceholderText(tr("general_settings_page.system_name_placeholder"));
+    m_systemNameEdit->setToolTip(tr("general_settings_page.system_name_hint"));
+    systemForm->addRow(tr("general_settings_page.system_name_label"), m_systemNameEdit);
 
     m_languageCombo = new QComboBox(systemGroup);
-    m_languageCombo->addItem(tr("System default"), "system");
+    m_languageCombo->addItem(tr("general_settings_page.system_default"), "system");
     m_languageCombo->addItem("English", "en");
     // 언어 이름은 그 언어로 적는다(번역하지 않는다). 지금 화면이 읽을 수 없는 언어여도 자기 언어를 찾을 수 있다.
     m_languageCombo->addItem(QString::fromUtf8("한국어"), "ko");
     m_languageCombo->addItem(QString::fromUtf8("简体中文"), "zh");
-    systemForm->addRow(tr("Language:"), m_languageCombo);
+    systemForm->addRow(tr("general_settings_page.language_label"), m_languageCombo);
 
     m_languageHint = createHint(QString(), systemGroup);
     systemForm->addRow(QString(), m_languageHint);
@@ -50,17 +49,17 @@ GeneralSettingsPage::GeneralSettingsPage(QWidget* parent)
     layout->addWidget(systemGroup);
 
     // --- Startup ---
-    QGroupBox* startupGroup = createGroup(tr("Startup"), this);
+    QGroupBox* startupGroup = createGroup(tr("general_settings_page.startup"), this);
     auto* startupLayout = new QVBoxLayout(startupGroup);
     startupLayout->setContentsMargins(15, 20, 15, 15);
 
-    m_startMaximizedCheck = new QCheckBox(tr("Start with the main window maximized"), startupGroup);
+    m_startMaximizedCheck = new QCheckBox(tr("general_settings_page.start_maximized"), startupGroup);
     startupLayout->addWidget(m_startMaximizedCheck);
 
     layout->addWidget(startupGroup);
 
     // --- Information (읽기 전용. 디버깅할 때 파일 위치를 바로 찾기 위한 것) ---
-    QGroupBox* infoGroup = createGroup(tr("Information"), this);
+    QGroupBox* infoGroup = createGroup(tr("general_settings_page.information"), this);
     auto* infoForm = new QFormLayout(infoGroup);
     infoForm->setContentsMargins(15, 20, 15, 15);
     infoForm->setSpacing(8);
@@ -71,13 +70,13 @@ GeneralSettingsPage::GeneralSettingsPage(QWidget* parent)
         valueLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
         infoForm->addRow(label, valueLabel);
     };
-    addInfo(tr("Version:"), QCoreApplication::applicationVersion());
-    addInfo(tr("Qt version:"), QString::fromLatin1(qVersion()));
-    addInfo(tr("Settings file:"), QDir::toNativeSeparators(AppSettings::filePath()));
-    addInfo(tr("Database:"), QDir::toNativeSeparators(QDir(dataDir).filePath("vms.db")));
-    addInfo(tr("Log folder:"), QDir::toNativeSeparators(dataDir));
+    addInfo(tr("general_settings_page.version_label"), QCoreApplication::applicationVersion());
+    addInfo(tr("general_settings_page.qt_version_label"), QString::fromLatin1(qVersion()));
+    addInfo(tr("general_settings_page.settings_file_label"), QDir::toNativeSeparators(AppSettings::filePath()));
+    addInfo(tr("general_settings_page.database_label"), QDir::toNativeSeparators(QDir(dataDir).filePath("config.db")));
+    addInfo(tr("general_settings_page.log_folder_label"), QDir::toNativeSeparators(dataDir));
 
-    auto* openFolderBtn = new QPushButton(tr("Open Data Folder"), infoGroup);
+    auto* openFolderBtn = new QPushButton(tr("general_settings_page.open_data_folder"), infoGroup);
     openFolderBtn->setFixedWidth(160);
     infoForm->addRow(QString(), openFolderBtn);
 
@@ -104,17 +103,7 @@ void GeneralSettingsPage::save(AppSettings& settings) {
 }
 
 void GeneralSettingsPage::onLanguageChanged() {
-    const QString code = resolveLanguageCode(m_languageCombo->currentData().toString());
-    const QString qmPath = translationFilePath(code);
-
-    if (code != "en" && !QFileInfo::exists(qmPath)) {
-        m_languageHint->setText(
-            tr("No translation file was found for this language (%1). "
-               "The interface stays in English until that file is provided.")
-                .arg(QDir::toNativeSeparators(qmPath)));
-    } else {
-        m_languageHint->setText(tr("A language change takes effect after the program is restarted."));
-    }
+    m_languageHint->setText(tr("general_settings_page.language_restart_hint"));
     emit changed();
 }
 

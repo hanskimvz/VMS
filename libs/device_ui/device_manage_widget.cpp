@@ -1,11 +1,11 @@
 #include "device_manage_widget.h"
-#include "device_registry.h"
-#include "onvif_client.h"
-#include "device_discovery.h"
+#include "camera_editor.h"
+#include "onvif_gateway.h"
+#include "discovery_gateway.h"
 #include "add_camera_dialog.h"
 #include "network_settings_dialog.h"
 #include "camera.h"
-#include "local_interfaces.h"
+#include "camera_directory.h"
 #include "app_settings.h"
 
 #include <QTimer>
@@ -14,12 +14,6 @@
 DeviceManageWidget::DeviceManageWidget(QWidget* parent)
     : QWidget(parent)
 {
-    m_deviceDiscovery = new DeviceDiscovery(this);
-    connect(m_deviceDiscovery, &DeviceDiscovery::deviceDiscovered,
-            this, &DeviceManageWidget::onOtherDeviceDiscovered);
-    connect(m_deviceDiscovery, &DeviceDiscovery::discoveryFinished,
-            this, &DeviceManageWidget::onOtherDiscoveryFinished);
-    
     setupUi();
     refreshInterfaceList();
 }
@@ -30,27 +24,67 @@ DeviceManageWidget::~DeviceManageWidget() {
     }
 }
 
-void DeviceManageWidget::setDeviceRegistry(DeviceRegistry* registry) {
-    m_registry = registry;
-    if (m_registry) {
-        connect(m_registry, &DeviceRegistry::cameraAdded,
+void DeviceManageWidget::addCamera(const CameraInfo& info) {
+    if (m_cameraEditor) {
+        m_cameraEditor->addCamera(info);
+    }
+}
+
+void DeviceManageWidget::updateCamera(const CameraInfo& info) {
+    if (m_cameraEditor) {
+        m_cameraEditor->updateCamera(info);
+    }
+}
+
+void DeviceManageWidget::removeCamera(const QString& id) {
+    if (m_cameraEditor) {
+        m_cameraEditor->removeCamera(id);
+    }
+}
+
+void DeviceManageWidget::setCameraDirectory(CameraDirectory* directory) {
+    if (m_directory) {
+        m_directory->disconnect(this);
+    }
+    m_directory = directory;
+    if (m_directory) {
+        connect(m_directory, &CameraDirectory::cameraAdded,
                 this, &DeviceManageWidget::refreshAddedDevices);
-        connect(m_registry, &DeviceRegistry::cameraRemoved,
+        connect(m_directory, &CameraDirectory::cameraRemoved,
                 this, &DeviceManageWidget::refreshAddedDevices);
-        connect(m_registry, &DeviceRegistry::cameraUpdated,
+        connect(m_directory, &CameraDirectory::cameraUpdated,
                 this, &DeviceManageWidget::refreshAddedDevices);
-        connect(m_registry, &DeviceRegistry::cameraStatusChanged,
+        connect(m_directory, &CameraDirectory::cameraStatusChanged,
                 this, &DeviceManageWidget::refreshAddedDevices);
         refreshAddedDevices();
     }
 }
 
-void DeviceManageWidget::setOnvifClient(OnvifClient* client) {
+void DeviceManageWidget::setDiscoveryGateway(DiscoveryGateway* discovery) {
+    if (m_deviceDiscovery) {
+        m_deviceDiscovery->stopDiscovery();
+        m_deviceDiscovery->disconnect(this);
+    }
+    m_deviceDiscovery = discovery;
+    if (m_deviceDiscovery) {
+        connect(m_deviceDiscovery, &DiscoveryGateway::deviceDiscovered,
+                this, &DeviceManageWidget::onOtherDeviceDiscovered);
+        connect(m_deviceDiscovery, &DiscoveryGateway::discoveryFinished,
+                this, &DeviceManageWidget::onOtherDiscoveryFinished);
+        connect(m_deviceDiscovery, &DiscoveryGateway::interfacesListed,
+                this, &DeviceManageWidget::onInterfacesListed);
+    }
+    // 검색하는 쪽이 바뀌었으니 인터페이스 목록도 그쪽 것으로 다시 받는다.
+    m_interfaces.clear();
+    refreshInterfaceList();
+}
+
+void DeviceManageWidget::setOnvifClient(OnvifGateway* client) {
     m_onvifClient = client;
     if (m_onvifClient) {
-        connect(m_onvifClient, &OnvifClient::deviceDiscovered,
+        connect(m_onvifClient, &OnvifGateway::deviceDiscovered,
                 this, &DeviceManageWidget::onOnvifDeviceDiscovered);
-        connect(m_onvifClient, &OnvifClient::discoveryFinished,
+        connect(m_onvifClient, &OnvifGateway::discoveryFinished,
                 this, &DeviceManageWidget::onOnvifDiscoveryFinished);
     }
 }
@@ -68,7 +102,7 @@ void DeviceManageWidget::setupUi() {
 }
 
 void DeviceManageWidget::setupSearchedDeviceGroup() {
-    m_searchedGroup = new QGroupBox(tr("Searched device"), this);
+    m_searchedGroup = new QGroupBox(tr("device_manage_widget.searched_device"), this);
     m_searchedGroup->setStyleSheet(
         "QGroupBox { "
         "   font-weight: bold; "
@@ -111,10 +145,10 @@ void DeviceManageWidget::setupSearchedDeviceGroup() {
         return btn;
     };
     
-    m_startSearchBtn = createButton(tr("Start Search"));
-    m_addDeviceBtn = createButton(tr("Add Device"));
-    m_modifyIPBtn = createButton(tr("Modify IP"));
-    m_manualAddBtn = createButton(tr("Manual Add"));
+    m_startSearchBtn = createButton(tr("device_manage_widget.start_search"));
+    m_addDeviceBtn = createButton(tr("device_manage_widget.add_device"));
+    m_modifyIPBtn = createButton(tr("device_manage_widget.modify_ip"));
+    m_manualAddBtn = createButton(tr("device_manage_widget.manual_add"));
     
     btnLayout->addWidget(m_startSearchBtn);
     btnLayout->addWidget(m_addDeviceBtn);
@@ -123,27 +157,26 @@ void DeviceManageWidget::setupSearchedDeviceGroup() {
 
     // 프로브를 내보낼 NIC. VPN/가상 어댑터가 기본 경로를 잡고 있는 PC 에서는 이 선택이 검색 성패를 가른다.
     btnLayout->addSpacing(20);
-    QLabel* ifaceLabel = new QLabel(tr("Interface:"), m_searchedGroup);
+    QLabel* ifaceLabel = new QLabel(tr("common.interface_label"), m_searchedGroup);
     ifaceLabel->setStyleSheet("color: #cccccc; font-weight: normal;");
     btnLayout->addWidget(ifaceLabel);
     m_interfaceCombo = new QComboBox(m_searchedGroup);
     m_interfaceCombo->setMinimumWidth(240);
     m_interfaceCombo->setStyleSheet("font-weight: normal;");
-    m_interfaceCombo->setToolTip(tr("Network interface used to send discovery probes.\n"
-                                    "Choose the one connected to the camera LAN, or All."));
+    m_interfaceCombo->setToolTip(tr("device_manage_widget.interface_tooltip"));
     btnLayout->addWidget(m_interfaceCombo);
     btnLayout->addStretch();
     
     layout->addLayout(btnLayout);
     
-    m_searchStatusLabel = new QLabel(tr("Press Start Search to discover cameras."), m_searchedGroup);
+    m_searchStatusLabel = new QLabel(tr("device_manage_widget.search_hint"), m_searchedGroup);
     m_searchStatusLabel->setStyleSheet("color: #888888; font-weight: normal;");
     layout->addWidget(m_searchStatusLabel);
 
     // Table
     m_searchedTable = new QTableWidget(this);
     m_searchedTable->setColumnCount(5);
-    m_searchedTable->setHorizontalHeaderLabels({tr("IP"), tr("Name"), tr("Type"), tr("Model"), tr("Service URL")});
+    m_searchedTable->setHorizontalHeaderLabels({tr("device_manage_widget.ip"), tr("common.name"), tr("device_manage_widget.type"), tr("device_manage_widget.model"), tr("device_manage_widget.service_url")});
     m_searchedTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_searchedTable->setSelectionMode(QAbstractItemView::ExtendedSelection);
     m_searchedTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -167,7 +200,7 @@ void DeviceManageWidget::setupSearchedDeviceGroup() {
 }
 
 void DeviceManageWidget::setupAddedDeviceGroup() {
-    m_addedGroup = new QGroupBox(tr("Added device"), this);
+    m_addedGroup = new QGroupBox(tr("device_manage_widget.added_device"), this);
     m_addedGroup->setStyleSheet(
         "QGroupBox { "
         "   font-weight: bold; "
@@ -210,8 +243,8 @@ void DeviceManageWidget::setupAddedDeviceGroup() {
         return btn;
     };
     
-    m_deleteBtn = createButton(tr("Delete"));
-    m_editBtn = createButton(tr("Edit"));
+    m_deleteBtn = createButton(tr("common.delete"));
+    m_editBtn = createButton(tr("device_manage_widget.edit"));
     
     btnLayout->addWidget(m_deleteBtn);
     btnLayout->addWidget(m_editBtn);
@@ -223,8 +256,8 @@ void DeviceManageWidget::setupAddedDeviceGroup() {
     m_addedTable = new QTableWidget(this);
     m_addedTable->setColumnCount(7);
     m_addedTable->setHorizontalHeaderLabels({
-        tr("Name"), tr("IP"), tr("Model"), tr("Device SN"), 
-        tr("Device Type"), tr("Connect State"), tr("File System Version")
+        tr("common.name"), tr("device_manage_widget.ip"), tr("device_manage_widget.model"), tr("device_manage_widget.device_sn"), 
+        tr("device_manage_widget.device_type"), tr("device_manage_widget.connect_state"), tr("device_manage_widget.file_system_version")
     });
     m_addedTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_addedTable->setSelectionMode(QAbstractItemView::ExtendedSelection);
@@ -282,7 +315,7 @@ void DeviceManageWidget::onStartSearch() {
     qDebug() << "DeviceManageWidget: Starting search...";
     m_searchedTable->setRowCount(0);
     updateSearchedGroupTitle();
-    m_startSearchBtn->setText(tr("Searching..."));
+    m_startSearchBtn->setText(tr("device_manage_widget.searching"));
     m_startSearchBtn->setEnabled(false);
     
     // Reset discovery state
@@ -294,13 +327,15 @@ void DeviceManageWidget::onStartSearch() {
 
     const QList<QHostAddress> localAddresses = selectedLocalAddresses();
     QStringList interfaceLabels;
-    for (const LocalInterface& li : resolveDiscoveryInterfaces(localAddresses)) {
-        interfaceLabels << li.label();
+    for (const DiscoveryInterface& di : std::as_const(m_interfaces)) {
+        if (localAddresses.isEmpty() || localAddresses.contains(QHostAddress(di.address))) {
+            interfaceLabels << di.label;
+        }
     }
     if (interfaceLabels.isEmpty()) {
-        m_searchStatusLabel->setText(tr("No usable IPv4 network interface. Check the network connection."));
+        m_searchStatusLabel->setText(tr("device_manage_widget.no_network_interface"));
     } else {
-        m_searchStatusLabel->setText(tr("Searching on: %1").arg(interfaceLabels.join(", ")));
+        m_searchStatusLabel->setText(tr("device_manage_widget.searching_on").arg(interfaceLabels.join(", ")));
     }
     qInfo() << "DeviceManageWidget: search interfaces:" << interfaceLabels;
     
@@ -335,7 +370,7 @@ void DeviceManageWidget::onStartSearch() {
     // If both are null, enable button immediately
     if (m_onvifDiscoveryFinished && m_otherDiscoveryFinished) {
         qDebug() << "DeviceManageWidget: No discovery modules available!";
-        m_startSearchBtn->setText(tr("Start Search"));
+        m_startSearchBtn->setText(tr("device_manage_widget.start_search"));
         m_startSearchBtn->setEnabled(true);
     }
 }
@@ -356,16 +391,16 @@ void DeviceManageWidget::onOnvifDiscoveryFinished() {
     // Check if we should enable button
     if (m_otherDiscoveryFinished) {
         qDebug() << "DeviceManageWidget: Both discoveries finished, enabling button";
-        m_startSearchBtn->setText(tr("Start Search"));
+        m_startSearchBtn->setText(tr("device_manage_widget.start_search"));
         m_startSearchBtn->setEnabled(true);
-        m_searchStatusLabel->setText(tr("Search finished: %1 device(s) found.").arg(m_searchedTable->rowCount()));
+        m_searchStatusLabel->setText(tr("device_manage_widget.search_finished").arg(m_searchedTable->rowCount()));
     }
 }
 
 void DeviceManageWidget::onOtherDeviceDiscovered(const DiscoveredDevice& device) {
     qDebug() << "DeviceManageWidget: Other device discovered:" << device.ip << "type:" << device.discoveryType;
     
-    // ONVIF devices from DeviceDiscovery should be treated same as OnvifClient devices
+    // ONVIF devices from DeviceDiscovery should be treated same as OnvifGateway devices
     if (device.discoveryType == "ONVIF") {
         // Convert to OnvifDevice and add directly
         if (!m_onvifDiscoveredIPs.contains(device.ip)) {
@@ -403,9 +438,9 @@ void DeviceManageWidget::onOtherDiscoveryFinished() {
     // Enable button when both discoveries are done
     if (m_onvifDiscoveryFinished && m_otherDiscoveryFinished) {
         qDebug() << "DeviceManageWidget: Both discoveries finished, enabling button";
-        m_startSearchBtn->setText(tr("Start Search"));
+        m_startSearchBtn->setText(tr("device_manage_widget.start_search"));
         m_startSearchBtn->setEnabled(true);
-        m_searchStatusLabel->setText(tr("Search finished: %1 device(s) found.").arg(m_searchedTable->rowCount()));
+        m_searchStatusLabel->setText(tr("device_manage_widget.search_finished").arg(m_searchedTable->rowCount()));
     } else {
         qDebug() << "DeviceManageWidget: Waiting for ONVIF discovery to finish";
     }
@@ -430,9 +465,9 @@ void DeviceManageWidget::flushPendingDevices() {
 }
 
 bool DeviceManageWidget::isDeviceAlreadyAdded(const QString& ip) const {
-    if (!m_registry) return false;
+    if (!m_directory) return false;
     
-    QList<CameraInfo> cameras = m_registry->getAllCameras();
+    QList<CameraInfo> cameras = m_directory->getAllCameras();
     for (const CameraInfo& cam : cameras) {
         if (cam.ip == ip) {
             return true;
@@ -496,7 +531,7 @@ void DeviceManageWidget::addDiscoveredDeviceToTable(const DiscoveredDevice& devi
 void DeviceManageWidget::onAddDevice() {
     QList<QTableWidgetItem*> selected = m_searchedTable->selectedItems();
     if (selected.isEmpty()) {
-        QMessageBox::warning(this, tr("Warning"), tr("Please select a device to add."));
+        QMessageBox::warning(this, tr("device_manage_widget.warning"), tr("device_manage_widget.please_select_a_device_to_add"));
         return;
     }
     
@@ -508,15 +543,15 @@ void DeviceManageWidget::onAddDevice() {
     
     // Show dialog to get credentials
     bool ok;
-    QString username = QInputDialog::getText(this, tr("Add Device"), 
-        tr("Username:"), QLineEdit::Normal, AddCameraDialog::defaultUsername(), &ok);
+    QString username = QInputDialog::getText(this, tr("device_manage_widget.add_device"), 
+        tr("common.username_label"), QLineEdit::Normal, AddCameraDialog::defaultUsername(), &ok);
     if (!ok) return;
     
-    QString password = QInputDialog::getText(this, tr("Add Device"), 
-        tr("Password:"), QLineEdit::Password, "", &ok);
+    QString password = QInputDialog::getText(this, tr("device_manage_widget.add_device"), 
+        tr("common.password_label"), QLineEdit::Password, "", &ok);
     if (!ok) return;
     
-    if (!m_registry || !m_onvifClient) {
+    if (!m_directory || !m_onvifClient) {
         return;
     }
 
@@ -546,19 +581,19 @@ void DeviceManageWidget::onAddDevice() {
     }
 
     if (dialog.exec() == QDialog::Accepted) {
-        m_registry->addCamera(dialog.getCameraInfo());
+        addCamera(dialog.getCameraInfo());
     }
 }
 
 void DeviceManageWidget::onModifyIP() {
     if (!m_onvifClient) {
-        QMessageBox::warning(this, tr("Error"), tr("ONVIF client not available."));
+        QMessageBox::warning(this, tr("common.error"), tr("device_manage_widget.onvif_client_not_available"));
         return;
     }
     
     QList<QTableWidgetItem*> selected = m_searchedTable->selectedItems();
     if (selected.isEmpty()) {
-        QMessageBox::warning(this, tr("Warning"), tr("Please select a device to modify."));
+        QMessageBox::warning(this, tr("device_manage_widget.warning"), tr("device_manage_widget.please_select_a_device_to_modify"));
         return;
     }
     
@@ -569,20 +604,19 @@ void DeviceManageWidget::onModifyIP() {
     
     // Only ONVIF devices support network modification
     if (discoveryType != "ONVIF") {
-        QMessageBox::warning(this, tr("Not Supported"),
-            tr("Network settings can only be modified for ONVIF devices.\n"
-               "This device was discovered via %1.").arg(discoveryType));
+        QMessageBox::warning(this, tr("device_manage_widget.not_supported"),
+            tr("device_manage_widget.modify_ip_onvif_only").arg(discoveryType));
         return;
     }
     
     // Get credentials
     bool ok;
-    QString username = QInputDialog::getText(this, tr("Authentication Required"),
-        tr("Username (admin access required):"), QLineEdit::Normal, AddCameraDialog::defaultUsername(), &ok);
+    QString username = QInputDialog::getText(this, tr("device_manage_widget.authentication_required"),
+        tr("device_manage_widget.admin_username_label"), QLineEdit::Normal, AddCameraDialog::defaultUsername(), &ok);
     if (!ok) return;
     
-    QString password = QInputDialog::getText(this, tr("Authentication Required"),
-        tr("Password:"), QLineEdit::Password, "", &ok);
+    QString password = QInputDialog::getText(this, tr("device_manage_widget.authentication_required"),
+        tr("common.password_label"), QLineEdit::Password, "", &ok);
     if (!ok) return;
     
     // Build device service URL if not available
@@ -599,51 +633,51 @@ void DeviceManageWidget::onModifyIP() {
 }
 
 void DeviceManageWidget::onManualAdd() {
-    if (!m_onvifClient || !m_registry) return;
+    if (!m_onvifClient || !m_directory) return;
     
     AddCameraDialog dialog(m_onvifClient, this);
     if (dialog.exec() == QDialog::Accepted) {
         CameraInfo info = dialog.getCameraInfo();
-        m_registry->addCamera(info);
+        addCamera(info);
     }
 }
 
 void DeviceManageWidget::onDeleteDevice() {
-    if (!m_registry) return;
+    if (!m_directory) return;
     
     QList<QTableWidgetItem*> selected = m_addedTable->selectedItems();
     if (selected.isEmpty()) {
-        QMessageBox::warning(this, tr("Warning"), tr("Please select a device to delete."));
+        QMessageBox::warning(this, tr("device_manage_widget.warning"), tr("device_manage_widget.please_select_a_device_to_delete"));
         return;
     }
     
     int row = selected.first()->row();
     QString deviceId = m_addedTable->item(row, 0)->data(Qt::UserRole).toString();
     
-    int ret = QMessageBox::question(this, tr("Delete Device"),
-        tr("Are you sure you want to delete this device?"),
+    int ret = QMessageBox::question(this, tr("device_manage_widget.delete_device"),
+        tr("device_manage_widget.confirm_delete_device"),
         QMessageBox::Yes | QMessageBox::No);
     
     if (ret == QMessageBox::Yes) {
-        m_registry->removeCamera(deviceId);
+        removeCamera(deviceId);
     }
 }
 
 void DeviceManageWidget::onEditDevice() {
-    if (!m_registry || !m_onvifClient) return;
+    if (!m_directory || !m_onvifClient) return;
     
     QList<QTableWidgetItem*> selected = m_addedTable->selectedItems();
     if (selected.isEmpty()) {
-        QMessageBox::warning(this, tr("Warning"), tr("Please select a device to edit."));
+        QMessageBox::warning(this, tr("device_manage_widget.warning"), tr("device_manage_widget.please_select_a_device_to_edit"));
         return;
     }
     
     int row = selected.first()->row();
     QString deviceId = m_addedTable->item(row, 0)->data(Qt::UserRole).toString();
     
-    CameraInfo info = m_registry->getCamera(deviceId);
+    CameraInfo info = m_directory->getCamera(deviceId);
     if (info.id.isEmpty()) {
-        QMessageBox::warning(this, tr("Warning"), tr("Camera not found."));
+        QMessageBox::warning(this, tr("device_manage_widget.warning"), tr("device_manage_widget.camera_not_found"));
         return;
     }
     
@@ -653,7 +687,7 @@ void DeviceManageWidget::onEditDevice() {
     if (dialog.exec() == QDialog::Accepted) {
         CameraInfo updatedInfo = dialog.getCameraInfo();
         updatedInfo.id = deviceId;
-        m_registry->updateCamera(updatedInfo);
+        updateCamera(updatedInfo);
         refreshAddedDevices();
     }
 }
@@ -661,7 +695,7 @@ void DeviceManageWidget::onEditDevice() {
 void DeviceManageWidget::onSearchedDeviceDoubleClicked(int row, int column) {
     Q_UNUSED(column);
     
-    if (!m_onvifClient || !m_registry) return;
+    if (!m_onvifClient || !m_directory) return;
     if (rejectIfAlreadyAdded(row)) return;
     
     QString ip = m_searchedTable->item(row, 0)->text();
@@ -689,18 +723,18 @@ void DeviceManageWidget::onSearchedDeviceDoubleClicked(int row, int column) {
     
     if (dialog.exec() == QDialog::Accepted) {
         CameraInfo info = dialog.getCameraInfo();
-        m_registry->addCamera(info);
+        addCamera(info);
     }
 }
 
 void DeviceManageWidget::onAddedDeviceDoubleClicked(int row, int column) {
     Q_UNUSED(column);
     
-    if (!m_registry || !m_onvifClient) return;
+    if (!m_directory || !m_onvifClient) return;
     
     QString deviceId = m_addedTable->item(row, 0)->data(Qt::UserRole).toString();
     
-    CameraInfo info = m_registry->getCamera(deviceId);
+    CameraInfo info = m_directory->getCamera(deviceId);
     if (info.id.isEmpty()) return;
     
     AddCameraDialog dialog(m_onvifClient, this);
@@ -709,7 +743,7 @@ void DeviceManageWidget::onAddedDeviceDoubleClicked(int row, int column) {
     if (dialog.exec() == QDialog::Accepted) {
         CameraInfo updatedInfo = dialog.getCameraInfo();
         updatedInfo.id = deviceId;
-        m_registry->updateCamera(updatedInfo);
+        updateCamera(updatedInfo);
         refreshAddedDevices();
     }
 }
@@ -721,11 +755,11 @@ void DeviceManageWidget::refreshAddedDevices() {
 }
 
 void DeviceManageWidget::updateAddedDeviceTable() {
-    if (!m_registry) return;
+    if (!m_directory || !m_addedTable) return;
     
     m_addedTable->setRowCount(0);
     
-    QList<CameraInfo> cameras = m_registry->getAllCameras();
+    QList<CameraInfo> cameras = m_directory->getAllCameras();
     for (const CameraInfo& cam : cameras) {
         int row = m_addedTable->rowCount();
         m_addedTable->insertRow(row);
@@ -747,30 +781,30 @@ void DeviceManageWidget::updateAddedDeviceTable() {
         QColor stateColor;
         if (cam.status == CameraStatus::Online) {
             if (cam.mainStreamState == StreamState::Failed) {
-                stateStr = tr("Online (main stream failed)");
+                stateStr = tr("device_manage_widget.online_main_stream_failed");
                 stateColor = QColor(200, 130, 0);
             } else if (cam.subStreamState == StreamState::Failed) {
-                stateStr = tr("Online (sub stream failed)");
+                stateStr = tr("device_manage_widget.online_sub_stream_failed");
                 stateColor = QColor(200, 130, 0);
             } else {
-                stateStr = tr("Online");
+                stateStr = tr("common.online");
                 stateColor = QColor(0, 150, 0);
             }
         } else if (cam.status == CameraStatus::Offline) {
-            stateStr = tr("Offline");
+            stateStr = tr("common.offline");
             stateColor = QColor(150, 0, 0);
         } else {
-            stateStr = tr("Checking...");
+            stateStr = tr("common.checking");
             stateColor = QColor(128, 128, 128);
         }
         QTableWidgetItem* stateItem = new QTableWidgetItem(stateStr);
         stateItem->setForeground(stateColor);
         auto describe = [this](StreamState state, const QString& error) {
-            if (state == StreamState::Ok) return tr("OK");
-            if (state == StreamState::Failed) return error.isEmpty() ? tr("Failed") : tr("Failed: %1").arg(error);
-            return tr("Checking...");
+            if (state == StreamState::Ok) return tr("common.ok");
+            if (state == StreamState::Failed) return error.isEmpty() ? tr("device_manage_widget.failed") : tr("device_manage_widget.failed_with_reason").arg(error);
+            return tr("common.checking");
         };
-        stateItem->setToolTip(tr("Main stream: %1\nSub stream: %2")
+        stateItem->setToolTip(tr("device_manage_widget.stream_state_tooltip")
             .arg(describe(cam.mainStreamState, cam.mainStreamError))
             .arg(describe(cam.subStreamState, cam.subStreamError)));
         m_addedTable->setItem(row, 5, stateItem);
@@ -788,6 +822,14 @@ void DeviceManageWidget::showEvent(QShowEvent* event) {
 }
 
 void DeviceManageWidget::refreshInterfaceList() {
+    // 목록은 검색을 실제로 하는 쪽(이 PC 또는 엔진 PC)에 묻는다. 답은 onInterfacesListed 로 온다.
+    if (m_interfaceCombo && m_deviceDiscovery) {
+        m_deviceDiscovery->requestInterfaces();
+    }
+}
+
+void DeviceManageWidget::onInterfacesListed(const QList<DiscoveryInterface>& interfaces) {
+    m_interfaces = interfaces;
     if (!m_interfaceCombo) {
         return;
     }
@@ -795,9 +837,9 @@ void DeviceManageWidget::refreshInterfaceList() {
 
     m_interfaceCombo->blockSignals(true);
     m_interfaceCombo->clear();
-    m_interfaceCombo->addItem(tr("All interfaces"), QString());
-    for (const LocalInterface& li : discoveryInterfaces()) {
-        m_interfaceCombo->addItem(li.label(), li.address.toString());
+    m_interfaceCombo->addItem(tr("device_manage_widget.all_interfaces"), QString());
+    for (const DiscoveryInterface& di : interfaces) {
+        m_interfaceCombo->addItem(di.label, di.address);
     }
     int index = m_interfaceCombo->findData(previous);
     m_interfaceCombo->setCurrentIndex(index >= 0 ? index : 0);
@@ -827,7 +869,7 @@ void DeviceManageWidget::refreshSearchedRowStates() {
 
         const QString type = first->data(Qt::UserRole + 1).toString();
         if (QTableWidgetItem* typeItem = m_searchedTable->item(row, 2)) {
-            typeItem->setText(added ? tr("%1 (added)").arg(type) : type);
+            typeItem->setText(added ? tr("device_manage_widget.name_added_suffix").arg(type) : type);
         }
         for (int col = 0; col < m_searchedTable->columnCount(); ++col) {
             QTableWidgetItem* item = m_searchedTable->item(row, col);
@@ -836,7 +878,7 @@ void DeviceManageWidget::refreshSearchedRowStates() {
             QFont font = item->font();
             font.setItalic(added);
             item->setFont(font);
-            item->setToolTip(added ? tr("This device is already added.") : QString());
+            item->setToolTip(added ? tr("device_manage_widget.this_device_is_already_added") : QString());
         }
     }
     updateSearchedGroupTitle();
@@ -847,8 +889,8 @@ bool DeviceManageWidget::rejectIfAlreadyAdded(int row) {
     if (!first || !isDeviceAlreadyAdded(first->text())) {
         return false;
     }
-    QMessageBox::information(this, tr("Add Device"),
-        tr("%1 is already added. Edit it in the added device list below.").arg(first->text()));
+    QMessageBox::information(this, tr("device_manage_widget.add_device"),
+        tr("device_manage_widget.already_added_edit_below").arg(first->text()));
     return true;
 }
 
@@ -862,11 +904,11 @@ void DeviceManageWidget::updateSearchedGroupTitle() {
         }
     }
     m_searchedGroup->setTitle(added > 0
-        ? tr("Searched device (%1, %2 already added)").arg(count).arg(added)
-        : tr("Searched device (%1)").arg(count));
+        ? tr("device_manage_widget.searched_device_count_added").arg(count).arg(added)
+        : tr("device_manage_widget.searched_device_count").arg(count));
 }
 
 void DeviceManageWidget::updateAddedGroupTitle() {
     int count = m_addedTable->rowCount();
-    m_addedGroup->setTitle(tr("Added device (%1)").arg(count));
+    m_addedGroup->setTitle(tr("device_manage_widget.added_device_count").arg(count));
 }

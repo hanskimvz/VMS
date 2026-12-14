@@ -19,6 +19,9 @@ struct StreamInfo {
     QString cameraId;
     QString name;
     QPointer<StreamReceiver> receiver;   // StreamManager 소유. 보이지 않는 페이지의 카메라는 null (스트림을 멈춰 둔다)
+    QString statusText;                  // 영상이 안 나오는 까닭 (접속 중 등). 비어 있으면 표시하지 않는다
+    QString alertText;                   // 방금 일어난 일 (AI 이상 상황). alertUntilMs 까지 칸에 빨갛게 표시한다
+    qint64 alertUntilMs = 0;
     bool paused = false;                 // 사용자가 팝업 메뉴에서 정지시켰다. 배정은 남고 스트림만 끈다
     int slotIndex = -1;                  // 채널 칸 번호(0 부터). 화면의 칸 번호가 아니라 전체 페이지를 통튼 번호다
 };
@@ -47,12 +50,23 @@ public:
     void setReceiver(const QString& cameraId, StreamReceiver* receiver);
     // 정지/재생 표시. 실제로 스트림을 끄고 켜는 일은 MainWindow::syncLiveStreams 가 한다.
     void setPaused(const QString& cameraId, bool paused);
+    // 그 카메라의 칸에 상태 글을 보여 준다 ("접속 중..." 등, 빈 문자열이면 지운다). 보이지 않는 페이지면 기억만 한다.
+    void setStatusText(const QString& cameraId, const QString& text);
+    // 그 카메라의 칸에 seconds 초 동안 빨간 테두리와 글을 보여 준다 (AI 이상 상황 알림). 배정되지 않은 카메라면 false.
+    // 보이지 않는 페이지의 카메라면 기억해 두었다가 그 페이지가 보일 때 남은 시간만큼 보여 준다.
+    bool setAlert(const QString& cameraId, const QString& text, int seconds);
     bool isPaused(const QString& cameraId) const { return m_streams.value(cameraId).paused; }
+    // 그 카메라의 칸에 지금 나와 있는 그림 (보이지 않는 페이지이거나 그림이 없으면 null) 과 그 시각 (UTC ms, 모르면 0).
+    QImage currentFrame(const QString& cameraId, qint64* timeMs = nullptr) const;
     void removeStream(const QString& cameraId);
     void removeAllStreams();
 
     QString cameraIdAt(int slot) const;
+    // 채널 칸마다 배정된 카메라 id (빈 칸은 빈 글자). 길이는 MAX_CHANNELS 이상이다. 배치를 저장할 때 쓴다.
+    QStringList slotCameras() const;
     bool hasStream(const QString& cameraId) const { return m_streams.contains(cameraId); }
+    // 그 카메라가 배정된 채널 칸 번호. 배정되지 않았으면 -1.
+    int slotOf(const QString& cameraId) const { return m_streams.value(cameraId).slotIndex; }
     // 현재 페이지에 보이는 칸에 배정된 카메라들
     QStringList visibleCameras() const;
     bool isCameraVisible(const QString& cameraId) const;
@@ -63,12 +77,16 @@ public:
     int page() const { return m_page; }
     int pageCount() const;
     void setPage(int page);
+    // 지금 페이지의 다음부터 돌아가며 찾은, 카메라가 배정된 첫 페이지. 다른 페이지에 카메라가 없으면 -1 (순환 보기용).
+    int nextOccupiedPage() const;
     // 그 채널 칸이 들어 있는 페이지로 넘긴다.
     void showSlot(int slot);
 
     bool isMaximized() const { return m_isMaximized; }
     void toggleMaximize(int widgetIndex);
     void toggleStats();
+    // 시험용 (--live-zoom): 보이는 칸마다 그 칸의 (x, y) 자리(0~1)에서 휠을 steps 칸 굴린 것처럼 한다.
+    void wheelForTesting(int steps, const QPointF& at);
 
 signals:
     void widgetClicked(int slot, const QString& cameraId);
@@ -95,6 +113,7 @@ private slots:
     void onContextMenuRequested(const QString& cameraId, const QPoint& pos);
     void updateOverlays();
     void onDragFlipTimeout();
+    void expireAlerts();
 
 private:
     void initLayout(int cellCount);
@@ -131,6 +150,7 @@ private:
     QPushButton* m_nextButton = nullptr;
     QLabel* m_pageLabel = nullptr;
     QTimer m_hoverTimer;        // 커서 위치를 주기적으로 본다. 영상 칸들이 마우스 이벤트를 가져가므로 폴링이 가장 단순하다
+    QTimer m_alertTimer;        // 알림 표시가 있는 동안 1초마다 돌며 시간이 지난 것을 지운다
     QTimer m_dragFlipTimer;     // 끌고 있는 채 가장자리에 머물면 페이지를 넘긴다
     int m_dragFlipDirection = 0;
 };

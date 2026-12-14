@@ -14,7 +14,7 @@ UserEditDialog::UserEditDialog(const UserAccount& user, QWidget* parent)
     , m_user(user)
 {
     const bool adding = !m_user.isValid();
-    setWindowTitle(adding ? tr("Add User") : tr("Edit User"));
+    setWindowTitle(adding ? tr("common.add_user") : tr("common.edit_user"));
     setMinimumWidth(380);
 
     auto* layout = new QVBoxLayout(this);
@@ -23,22 +23,21 @@ UserEditDialog::UserEditDialog(const UserAccount& user, QWidget* parent)
 
     m_usernameEdit = new QLineEdit(m_user.username, this);
     m_usernameEdit->setMaxLength(32);
-    form->addRow(tr("Username:"), m_usernameEdit);
+    form->addRow(tr("common.username_label"), m_usernameEdit);
 
     m_displayNameEdit = new QLineEdit(m_user.displayName, this);
     m_displayNameEdit->setMaxLength(64);
-    form->addRow(tr("Display name:"), m_displayNameEdit);
+    form->addRow(tr("user_edit_dialog.display_name_label"), m_displayNameEdit);
 
     m_roleCombo = new QComboBox(this);
-    m_roleCombo->addItem(tr("Administrator"), static_cast<int>(UserRole::Administrator));
-    m_roleCombo->addItem(tr("Operator"), static_cast<int>(UserRole::Operator));
-    m_roleCombo->addItem(tr("Viewer"), static_cast<int>(UserRole::Viewer));
+    m_roleCombo->addItem(tr("common.administrator"), static_cast<int>(UserRole::Administrator));
+    m_roleCombo->addItem(tr("common.operator"), static_cast<int>(UserRole::Operator));
+    m_roleCombo->addItem(tr("common.viewer"), static_cast<int>(UserRole::Viewer));
     m_roleCombo->setCurrentIndex(m_roleCombo->findData(static_cast<int>(m_user.role)));
-    m_roleCombo->setToolTip(tr("Administrator: everything.\n"
-                               "Operator and Viewer: no Device Manage or Sys. Settings tab."));
-    form->addRow(tr("Role:"), m_roleCombo);
+    m_roleCombo->setToolTip(tr("user_edit_dialog.role_hint"));
+    form->addRow(tr("user_edit_dialog.role_label"), m_roleCombo);
 
-    m_enabledCheck = new QCheckBox(tr("This user can log in"), this);
+    m_enabledCheck = new QCheckBox(tr("user_edit_dialog.enabled"), this);
     m_enabledCheck->setChecked(m_user.enabled);
     form->addRow(QString(), m_enabledCheck);
 
@@ -47,10 +46,10 @@ UserEditDialog::UserEditDialog(const UserAccount& user, QWidget* parent)
     m_confirmEdit = new QLineEdit(this);
     m_confirmEdit->setEchoMode(QLineEdit::Password);
     if (!adding) {
-        m_passwordEdit->setPlaceholderText(tr("Leave empty to keep the current password"));
+        m_passwordEdit->setPlaceholderText(tr("user_edit_dialog.password_placeholder"));
     }
-    form->addRow(adding ? tr("Password:") : tr("New password:"), m_passwordEdit);
-    form->addRow(tr("Confirm password:"), m_confirmEdit);
+    form->addRow(adding ? tr("common.password_label") : tr("user_edit_dialog.new_password_label"), m_passwordEdit);
+    form->addRow(tr("user_edit_dialog.confirm_password_label"), m_confirmEdit);
 
     layout->addLayout(form);
 
@@ -76,23 +75,23 @@ void UserEditDialog::accept() {
     const QString username = m_usernameEdit->text().trimmed();
     static const QRegularExpression validName("^[A-Za-z0-9._-]{1,32}$");
     if (!validName.match(username).hasMatch()) {
-        fail(tr("The username may contain only letters, digits, '.', '_' and '-'."), m_usernameEdit);
+        fail(tr("user_edit_dialog.username_invalid"), m_usernameEdit);
         return;
     }
 
     const QString password = m_passwordEdit->text();
-    const bool passwordRequired = m_user.passwordHash.isEmpty();
+    const bool passwordRequired = !m_user.isValid();   // 추가할 때는 반드시 정한다
     if (passwordRequired || !password.isEmpty()) {
         if (password.size() < MIN_PASSWORD_LENGTH) {
-            fail(tr("The password must be at least %1 characters long.").arg(MIN_PASSWORD_LENGTH), m_passwordEdit);
+            fail(tr("user_edit_dialog.password_too_short").arg(MIN_PASSWORD_LENGTH), m_passwordEdit);
             return;
         }
         if (password != m_confirmEdit->text()) {
-            fail(tr("The two passwords do not match."), m_confirmEdit);
+            fail(tr("user_edit_dialog.password_mismatch"), m_confirmEdit);
             return;
         }
-        m_user.setPassword(password);
     }
+    m_password = password;
 
     m_user.username = username;
     m_user.displayName = m_displayNameEdit->text().trimmed();

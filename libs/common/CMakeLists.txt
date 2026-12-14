@@ -9,3 +9,13 @@ add_library(vms_common STATIC
 )
 target_include_directories(vms_common PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(vms_common PUBLIC Qt6::Core)
+
+# 언어별 키/값 JSON 을 :/i18n/<언어>.json 으로 내장한다 (app_language.cpp 가 읽는다).
+qt_add_resources(vms_common "vms_i18n"
+    PREFIX "/i18n"
+    BASE "${CMAKE_SOURCE_DIR}/translations"
+    FILES
+        "${CMAKE_SOURCE_DIR}/translations/en.json"
+        "${CMAKE_SOURCE_DIR}/translations/ko.json"
+        "${CMAKE_SOURCE_DIR}/translations/zh.json"
+)

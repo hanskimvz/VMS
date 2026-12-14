@@ -3,6 +3,9 @@
 #include "stream_receiver.h"
 
 #include <QCursor>
+#include <QApplication>
+#include <QWheelEvent>
+#include <QDateTime>
 #include <QDragEnterEvent>
 #include <QDragLeaveEvent>
 #include <QDragMoveEvent>
@@ -72,8 +75,9 @@ void VideoGrid::setupOverlays() {
         button->setCursor(Qt::PointingHandCursor);
         button->hide();
     }
-    m_prevButton->setToolTip(tr("Previous channels (PgUp)"));
-    m_nextButton->setToolTip(tr("Next channels (PgDown)"));
+    m_prevButton->setToolTip(tr("video_grid.previous_page"));
+    m_nextButton->setToolTip(tr("video_grid.next_page"));
+    connect(&m_alertTimer, &QTimer::timeout, this, &VideoGrid::expireAlerts);
     connect(m_prevButton, &QPushButton::clicked, this, [this]() { setPage(m_page - 1); });
     connect(m_nextButton, &QPushButton::clicked, this, [this]() { setPage(m_page + 1); });
 
@@ -107,8 +111,8 @@ void VideoGrid::positionOverlays() {
     const int first = pageBase() + 1;
     const int last = pageBase() + m_cellCount;
     m_pageLabel->setText(first == last
-        ? tr("CH %1  ·  %2 / %3").arg(first).arg(m_page + 1).arg(pageCount())
-        : tr("CH %1–%2  ·  %3 / %4").arg(first).arg(last).arg(m_page + 1).arg(pageCount()));
+        ? tr("video_grid.page_label_single").arg(first).arg(m_page + 1).arg(pageCount())
+        : tr("video_grid.page_label_range").arg(first).arg(last).arg(m_page + 1).arg(pageCount()));
     m_pageLabel->adjustSize();
     m_pageLabel->move((width() - m_pageLabel->width()) / 2, height() - m_pageLabel->height() - kArrowMargin);
 }
@@ -187,6 +191,31 @@ void VideoGrid::setPage(int page) {
     refreshWidgets();
     updateOverlays();
     emit visibleSlotsChanged();
+}
+
+int VideoGrid::nextOccupiedPage() const {
+    const int pages = pageCount();
+    for (int step = 1; step < pages; ++step) {
+        const int page = (m_page + step) % pages;
+        for (auto it = m_streams.begin(); it != m_streams.end(); ++it) {
+            if (it->slotIndex / m_cellCount == page) {
+                return page;
+            }
+        }
+    }
+    return -1;
+}
+
+void VideoGrid::wheelForTesting(int steps, const QPointF& at) {
+    for (VideoWidget* widget : std::as_const(m_widgets)) {
+        if (!widget->isVisible()) {
+            continue;
+        }
+        const QPointF pos(widget->width() * at.x(), widget->height() * at.y());
+        QWheelEvent event(pos, widget->mapToGlobal(pos), QPoint(), QPoint(0, 120 * steps), Qt::NoButton, Qt::NoModifier,
+                          Qt::NoScrollPhase, false);
+        QApplication::sendEvent(widget, &event);
+    }
 }
 
 void VideoGrid::showSlot(int slot) {
@@ -274,6 +303,8 @@ void VideoGrid::refreshWidgets() {
             widget->setCameraId(stream->cameraId);
             widget->setCameraName(stream->name);
             widget->setPaused(stream->paused);
+            widget->setStatusText(stream->statusText);
+            widget->setAlertText(stream->alertText);
             if (stream->receiver) {
                 widget->setStreamReceiver(stream->receiver.data());
             } else {
@@ -284,6 +315,8 @@ void VideoGrid::refreshWidgets() {
             widget->setCameraId("");
             widget->setCameraName("");
             widget->setPaused(false);
+            widget->setStatusText(QString());
+            widget->setAlertText(QString());
         }
         widget->setSelected(pageBase() + i == m_selectedSlot);
     }
@@ -421,6 +454,66 @@ void VideoGrid::setPaused(const QString& cameraId, bool paused) {
     refreshWidgets();
 }
 
+QImage VideoGrid::currentFrame(const QString& cameraId, qint64* timeMs) const {
+    for (VideoWidget* widget : m_widgets) {
+        if (!cameraId.isEmpty() && widget->cameraId() == cameraId && widget->isVisible()) {
+            return widget->currentFrame(timeMs);
+        }
+    }
+    return QImage();
+}
+
+void VideoGrid::setStatusText(const QString& cameraId, const QString& text) {
+    auto it = m_streams.find(cameraId);
+    if (it == m_streams.end() || it->statusText == text) {
+        return;
+    }
+    it->statusText = text;
+    const int index = it->slotIndex - pageBase();
+    if (index >= 0 && index < m_widgets.size()) {
+        m_widgets[index]->setStatusText(text);
+    }
+}
+
+bool VideoGrid::setAlert(const QString& cameraId, const QString& text, int seconds) {
+    auto it = m_streams.find(cameraId);
+    if (it == m_streams.end()) {
+        return false;
+    }
+    it->alertText = text;
+    it->alertUntilMs = QDateTime::currentMSecsSinceEpoch() + seconds * 1000LL;
+    const int index = it->slotIndex - pageBase();
+    if (index >= 0 && index < m_widgets.size()) {
+        m_widgets[index]->setAlertText(text);
+    }
+    if (!m_alertTimer.isActive()) {
+        m_alertTimer.start(1000);
+    }
+    return true;
+}
+
+void VideoGrid::expireAlerts() {
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    bool left = false;
+    for (auto it = m_streams.begin(); it != m_streams.end(); ++it) {
+        if (it->alertText.isEmpty()) {
+            continue;
+        }
+        if (now < it->alertUntilMs) {
+            left = true;
+            continue;
+        }
+        it->alertText.clear();
+        const int index = it->slotIndex - pageBase();
+        if (index >= 0 && index < m_widgets.size()) {
+            m_widgets[index]->setAlertText(QString());
+        }
+    }
+    if (!left) {
+        m_alertTimer.stop();
+    }
+}
+
 void VideoGrid::setReceiver(const QString& cameraId, StreamReceiver* receiver) {
     auto it = m_streams.find(cameraId);
     if (it == m_streams.end()) {
@@ -456,6 +549,23 @@ QString VideoGrid::cameraIdAt(int slot) const {
         }
     }
     return QString();
+}
+
+QStringList VideoGrid::slotCameras() const {
+    QStringList ids;
+    for (int i = 0; i < MAX_CHANNELS; ++i) {
+        ids.append(QString());
+    }
+    for (auto it = m_streams.begin(); it != m_streams.end(); ++it) {
+        if (it->slotIndex < 0) {
+            continue;
+        }
+        while (ids.size() <= it->slotIndex) {
+            ids.append(QString());
+        }
+        ids[it->slotIndex] = it->cameraId;
+    }
+    return ids;
 }
 
 QStringList VideoGrid::visibleCameras() const {

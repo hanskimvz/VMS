@@ -7,18 +7,33 @@ add_executable(VMS
     video_grid.h
     camera_tree.cpp
     camera_tree.h
+    ai_search_view.cpp
+    ai_search_view.h
+    event_kind.cpp
+    event_kind.h
+    event_log_view.cpp
+    event_log_view.h
     playback_view.cpp
     playback_view.h
     timeline_widget.cpp
     timeline_widget.h
+    record_schedule_view.cpp
+    record_schedule_view.h
     ptz_control.cpp
     ptz_control.h
+    snapshot.cpp
+    test_script.cpp
+    test_script.h
+    snapshot.h
+    engine_connect_dialog.cpp
+    engine_connect_dialog.h
     ${CMAKE_SOURCE_DIR}/resources/resources.qrc
 )
 target_link_libraries(VMS PRIVATE
     vms_common
     vms_device_ui
     vms_settings_ui
+    vms_engine_client
 )
 if(WIN32)
     set_target_properties(VMS PROPERTIES WIN32_EXECUTABLE TRUE)

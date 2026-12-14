@@ -1,0 +1,64 @@
+/* VMS.exe 의 어두운 테마(libs/ui_common/app_theme.cpp, apps/vms/main_window.cpp)와 같은 색을 쓴다. */
+:root {
+  --window: #1e1e1e;
+  --panel: #252526;
+  --input: #3c3c3c;
+  --border: #555555;
+  --menu: #2d2d30;
+  --menu-border: #3f3f46;
+  --text: #ffffff;
+  --text-dim: #cccccc;
+  --text-muted: #888888;
+  --accent: #4da6ff;
+  --selection: #094771;
+  --select-frame: #007acc;
+  --online: #00c853;
+  --offline: #f44336;
+  --warning: #ffb300;
+
+  color-scheme: dark;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  overflow: hidden;
+  background: var(--window);
+  color: var(--text);
+  font-family: 'Segoe UI', 'Malgun Gothic', sans-serif;
+  font-size: 12px;
+  user-select: none;
+}
+
+button,
+input {
+  font: inherit;
+  color: inherit;
+}
+
+::-webkit-scrollbar {
+  width: 12px;
+  background: #2a2a2a;
+}
+
+::-webkit-scrollbar-thumb {
+  min-height: 20px;
+  border-radius: 6px;
+  background: #555;
+}
+
+#app {
+  display: flex;
+  flex-direction: column;
+}

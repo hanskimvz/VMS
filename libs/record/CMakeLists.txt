@@ -6,15 +6,23 @@ add_library(vms_record STATIC
     segment_writer.h
     record_session.cpp
     record_session.h
+    link_event_logger.cpp
+    link_event_logger.h
     record_manager.cpp
     record_manager.h
     storage_cleaner.cpp
     storage_cleaner.h
+    live_session_manager.cpp
+    live_session_manager.h
+    stream_health_monitor.cpp
+    stream_health_monitor.h
 )
 target_include_directories(vms_record PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(vms_record PUBLIC
     vms_device
     vms_event
+    vms_stream_probe
+    vms_stream_hub
     Qt6::Core
     PkgConfig::FFMPEG
 )

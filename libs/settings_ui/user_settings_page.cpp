@@ -1,6 +1,7 @@
 #include "user_settings_page.h"
 #include "app_settings.h"
-#include "database.h"
+#include "api_json.h"
+#include "engine_client.h"
 #include "user_edit_dialog.h"
 
 #include <QCheckBox>
@@ -13,7 +14,7 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QTableWidget>
-#include <QUuid>
+#include <QJsonArray>
 #include <QVBoxLayout>
 
 UserSettingsPage::UserSettingsPage(QWidget* parent)
@@ -24,29 +25,28 @@ UserSettingsPage::UserSettingsPage(QWidget* parent)
     layout->setSpacing(15);
 
     // --- Login ---
-    QGroupBox* loginGroup = createGroup(tr("Login"), this);
+    QGroupBox* loginGroup = createGroup(tr("user_settings_page.login"), this);
     auto* loginLayout = new QVBoxLayout(loginGroup);
     loginLayout->setContentsMargins(15, 20, 15, 15);
     loginLayout->setSpacing(8);
 
-    m_requireLoginCheck = new QCheckBox(tr("Require a user to log in when VMS starts"), loginGroup);
+    m_requireLoginCheck = new QCheckBox(tr("user_settings_page.require_login"), loginGroup);
     loginLayout->addWidget(m_requireLoginCheck);
     loginLayout->addWidget(createHint(
-        tr("Needs at least one enabled Administrator. Only Administrators can open the Device Manage "
-           "and Sys. Settings tabs; without login everyone has full access."), loginGroup));
+        tr("user_settings_page.require_login_hint"), loginGroup));
 
     layout->addWidget(loginGroup);
 
     // --- Users ---
-    QGroupBox* userGroup = createGroup(tr("Users"), this);
+    QGroupBox* userGroup = createGroup(tr("user_settings_page.users"), this);
     auto* userLayout = new QVBoxLayout(userGroup);
     userLayout->setContentsMargins(15, 20, 15, 15);
     userLayout->setSpacing(10);
 
     auto* buttonRow = new QHBoxLayout();
-    m_addBtn = new QPushButton(tr("Add..."), userGroup);
-    m_editBtn = new QPushButton(tr("Edit..."), userGroup);
-    m_deleteBtn = new QPushButton(tr("Delete"), userGroup);
+    m_addBtn = new QPushButton(tr("user_settings_page.add"), userGroup);
+    m_editBtn = new QPushButton(tr("common.edit"), userGroup);
+    m_deleteBtn = new QPushButton(tr("common.delete"), userGroup);
     buttonRow->addWidget(m_addBtn);
     buttonRow->addWidget(m_editBtn);
     buttonRow->addWidget(m_deleteBtn);
@@ -56,7 +56,7 @@ UserSettingsPage::UserSettingsPage(QWidget* parent)
     m_userTable = new QTableWidget(userGroup);
     m_userTable->setColumnCount(5);
     m_userTable->setHorizontalHeaderLabels(
-        {tr("Username"), tr("Display Name"), tr("Role"), tr("Status"), tr("Last Login")});
+        {tr("user_settings_page.username"), tr("user_settings_page.display_name"), tr("user_settings_page.role"), tr("user_settings_page.status"), tr("user_settings_page.last_login")});
     m_userTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_userTable->setSelectionMode(QAbstractItemView::SingleSelection);
     m_userTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -81,36 +81,30 @@ UserSettingsPage::UserSettingsPage(QWidget* parent)
     connect(m_userTable, &QTableWidget::itemSelectionChanged, this, &UserSettingsPage::onSelectionChanged);
     connect(m_userTable, &QTableWidget::cellDoubleClicked, this, &UserSettingsPage::onEditUser);
 
-    refreshUsers();
+    showUsers();
 }
 
-void UserSettingsPage::setDatabase(Database* database) {
-    m_database = database;
+void UserSettingsPage::setEngineClient(EngineClient* client) {
+    m_client = client;
     refreshUsers();
 }
 
 void UserSettingsPage::setCurrentUser(const UserAccount& user) {
     m_currentUser = user;
-    refreshUsers();
-}
-
-// 화면의 체크(아직 Apply 전일 수 있다)와 저장된 값 중 하나라도 켜져 있으면 로그인을 요구하는 것으로 본다.
-// 체크만 풀고 Apply 하지 않은 채 마지막 관리자를 지우면 다음 실행 때 아무도 못 들어오기 때문이다.
-bool UserSettingsPage::loginRequired() const {
-    return m_requireLoginCheck->isChecked() || AppSettings().requireLogin();
+    showUsers();
 }
 
 QString UserSettingsPage::roleText(UserRole role) {
     switch (role) {
-    case UserRole::Administrator: return tr("Administrator");
-    case UserRole::Operator:      return tr("Operator");
+    case UserRole::Administrator: return tr("common.administrator");
+    case UserRole::Operator:      return tr("common.operator");
     case UserRole::Viewer:        break;
     }
-    return tr("Viewer");
+    return tr("common.viewer");
 }
 
-bool UserSettingsPage::databaseReady() const {
-    return m_database && m_database->isOpen();
+bool UserSettingsPage::engineReady() const {
+    return m_client && m_client->isConnected();
 }
 
 void UserSettingsPage::load(const AppSettings& settings) {
@@ -119,9 +113,16 @@ void UserSettingsPage::load(const AppSettings& settings) {
 }
 
 bool UserSettingsPage::validate(QString* error) {
-    if (m_requireLoginCheck->isChecked() && !hasOtherLoginAdmin(QString())) {
-        *error = tr("Login cannot be required yet: add an enabled Administrator with a password first.");
-        return false;
+    // 엔진도 같은 검사를 한다(no_administrator). 여기서는 Apply 전에 미리 알려 줄 뿐이다.
+    if (m_requireLoginCheck->isChecked()) {
+        bool hasAdministrator = false;
+        for (const UserAccount& user : std::as_const(m_users)) {
+            hasAdministrator = hasAdministrator || (user.enabled && user.isAdministrator());
+        }
+        if (!hasAdministrator) {
+            *error = tr("user_settings_page.login_needs_administrator");
+            return false;
+        }
     }
     return true;
 }
@@ -130,18 +131,36 @@ void UserSettingsPage::save(AppSettings& settings) {
     settings.setRequireLogin(m_requireLoginCheck->isChecked());
 }
 
-bool UserSettingsPage::hasOtherLoginAdmin(const QString& exceptId) const {
-    for (const UserAccount& user : m_users) {
-        if (user.id != exceptId && user.enabled && user.isAdministrator() && !user.passwordHash.isEmpty()) {
-            return true;
-        }
+void UserSettingsPage::refreshUsers() {
+    if (!engineReady()) {
+        ++m_listSerial;
+        m_users.clear();
+        showUsers();
+        return;
     }
-    return false;
+    const int serial = ++m_listSerial;
+    m_client->get("/users", QUrlQuery(), this, [this, serial](const ApiResult& result) {
+        if (serial != m_listSerial) {
+            return;
+        }
+        m_users.clear();
+        if (result.ok) {
+            const QJsonArray items = result.body.value("items").toArray();
+            for (const QJsonValue& item : items) {
+                m_users.append(ApiJson::userFromJson(item.toObject()));
+            }
+        } else {
+            qWarning() << "Users: cannot read the list:" << result.errorCode << result.errorMessage;
+        }
+        showUsers();
+        if (!result.ok) {
+            m_statusLabel->setText(tr("user_settings_page.request_failed").arg(result.errorCode, result.errorMessage));
+        }
+    });
 }
 
-void UserSettingsPage::refreshUsers() {
-    const bool ready = databaseReady();
-    m_users = ready ? m_database->loadUsers() : QList<UserAccount>();
+void UserSettingsPage::showUsers() {
+    const bool ready = engineReady();
 
     const QString selectedId = selectedUser().id;
     m_userTable->setRowCount(0);
@@ -152,15 +171,15 @@ void UserSettingsPage::refreshUsers() {
 
         QString name = user.username;
         if (user.id == m_currentUser.id) {
-            name += tr("  (you)");
+            name += tr("user_settings_page.you_suffix");
         }
         const QStringList cells = {
             name,
             user.displayName,
             roleText(user.role),
-            user.enabled ? tr("Enabled") : tr("Disabled"),
+            user.enabled ? tr("user_settings_page.enabled") : tr("user_settings_page.disabled"),
             user.lastLogin.isValid() ? QLocale().toString(user.lastLogin.toLocalTime(), QLocale::ShortFormat)
-                                     : tr("Never"),
+                                     : tr("user_settings_page.never"),
         };
         for (int col = 0; col < cells.size(); ++col) {
             auto* item = new QTableWidgetItem(cells[col]);
@@ -177,13 +196,12 @@ void UserSettingsPage::refreshUsers() {
 
     m_addBtn->setEnabled(ready);
     m_userTable->setEnabled(ready);
-    m_requireLoginCheck->setEnabled(ready);
     if (!ready) {
-        m_statusLabel->setText(tr("The database is not open, so users cannot be shown or changed."));
+        m_statusLabel->setText(tr("user_settings_page.engine_not_connected"));
     } else if (m_users.isEmpty()) {
-        m_statusLabel->setText(tr("No users yet. Add an Administrator before requiring login."));
+        m_statusLabel->setText(tr("user_settings_page.no_users"));
     } else {
-        m_statusLabel->setText(tr("%1 user(s). Changes to users are saved immediately.").arg(m_users.size()));
+        m_statusLabel->setText(tr("user_settings_page.user_count").arg(m_users.size()));
     }
     onSelectionChanged();
 }
@@ -203,103 +221,103 @@ UserAccount UserSettingsPage::selectedUser() const {
 }
 
 void UserSettingsPage::onSelectionChanged() {
-    const bool hasSelection = databaseReady() && selectedUser().isValid();
+    const bool hasSelection = engineReady() && selectedUser().isValid();
     m_editBtn->setEnabled(hasSelection);
     m_deleteBtn->setEnabled(hasSelection);
 }
 
+QString UserSettingsPage::errorText(const ApiResult& result, const QString& username) const {
+    if (result.errorCode == "user_exists") {
+        return tr("user_settings_page.user_exists").arg(username);
+    }
+    if (result.errorCode == "last_admin") {
+        return tr("user_settings_page.last_administrator_edit").arg(username);
+    }
+    if (result.errorCode == "cannot_delete_self") {
+        return tr("user_settings_page.cannot_delete_self");
+    }
+    return tr("user_settings_page.request_failed").arg(result.errorCode, result.errorMessage);
+}
+
 void UserSettingsPage::onAddUser() {
-    if (!databaseReady()) {
+    if (!engineReady()) {
         return;
     }
-
     UserAccount fresh;
     // 첫 사용자는 관리자여야 로그인을 켤 수 있다.
     fresh.role = m_users.isEmpty() ? UserRole::Administrator : UserRole::Operator;
-
-    UserEditDialog dialog(fresh, this);
-    while (dialog.exec() == QDialog::Accepted) {
-        UserAccount user = dialog.user();
-        if (m_database->loadUserByName(user.username).isValid()) {
-            QMessageBox::warning(this, tr("Add User"),
-                                 tr("A user named \"%1\" already exists.").arg(user.username));
-            continue;   // 입력한 내용은 대화상자에 남아 있다
-        }
-        user.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-        user.createdAt = QDateTime::currentDateTimeUtc();
-        if (!m_database->saveUser(user)) {
-            QMessageBox::critical(this, tr("Add User"), tr("The user could not be saved to the database."));
-        } else {
-            qInfo() << "User added:" << user.username << "role:" << userRoleName(user.role);
-        }
-        break;
-    }
-    refreshUsers();
+    editUser(fresh);
 }
 
 void UserSettingsPage::onEditUser() {
     const UserAccount original = selectedUser();
-    if (!databaseReady() || !original.isValid()) {
+    if (!engineReady() || !original.isValid()) {
         return;
     }
+    editUser(original);
+}
 
-    UserEditDialog dialog(original, this);
-    while (dialog.exec() == QDialog::Accepted) {
-        const UserAccount user = dialog.user();
+void UserSettingsPage::editUser(const UserAccount& draft) {
+    const bool adding = !draft.isValid();
+    const QString title = adding ? tr("common.add_user") : tr("common.edit_user");
 
-        const UserAccount sameName = m_database->loadUserByName(user.username);
-        if (sameName.isValid() && sameName.id != user.id) {
-            QMessageBox::warning(this, tr("Edit User"),
-                                 tr("A user named \"%1\" already exists.").arg(user.username));
-            continue;
-        }
-        // 로그인을 요구하는데 마지막 관리자를 끄거나 강등하면 아무도 설정을 못 바꾼다.
-        const bool stillLoginAdmin = user.enabled && user.isAdministrator();
-        if (loginRequired() && !stillLoginAdmin && !hasOtherLoginAdmin(user.id)) {
-            QMessageBox::warning(this, tr("Edit User"),
-                                 tr("\"%1\" is the last Administrator who can log in. Keep this user enabled as "
-                                    "an Administrator, or turn off the login requirement first.")
-                                     .arg(original.username));
-            continue;
-        }
-        if (!m_database->saveUser(user)) {
-            QMessageBox::critical(this, tr("Edit User"), tr("The user could not be saved to the database."));
-        } else {
-            qInfo() << "User updated:" << user.username << "role:" << userRoleName(user.role)
-                    << "enabled:" << user.enabled;
-        }
-        break;
+    UserEditDialog dialog(draft, this);
+    if (dialog.exec() != QDialog::Accepted || !engineReady()) {
+        return;
     }
-    refreshUsers();
+    const UserAccount user = dialog.user();
+    QJsonObject body{
+        {"username", user.username},
+        {"displayName", user.displayName},
+        {"role", ApiJson::roleName(user.role)},
+        {"enabled", user.enabled},
+    };
+    if (!dialog.password().isEmpty()) {
+        body.insert("password", dialog.password());
+    }
+
+    const auto done = [this, user, title](const ApiResult& result) {
+        if (result.ok) {
+            qInfo() << "User saved:" << user.username << "role:" << userRoleName(user.role) << "enabled:" << user.enabled;
+            refreshUsers();
+            return;
+        }
+        qWarning() << "User not saved:" << user.username << result.errorCode << result.errorMessage;
+        QMessageBox::warning(this, title, errorText(result, user.username));
+        editUser(user);   // 입력한 내용으로 다시 연다 (비밀번호는 다시 넣어야 한다)
+    };
+    if (adding) {
+        m_client->post("/users", body, this, done);
+    } else {
+        m_client->put("/users/" + user.id, body, this, done);
+    }
 }
 
 void UserSettingsPage::onDeleteUser() {
     const UserAccount user = selectedUser();
-    if (!databaseReady() || !user.isValid()) {
+    if (!engineReady() || !user.isValid()) {
         return;
     }
-
     if (user.id == m_currentUser.id) {
-        QMessageBox::warning(this, tr("Delete User"), tr("You cannot delete the user you are logged in as."));
+        QMessageBox::warning(this, tr("user_settings_page.delete_user"), tr("user_settings_page.cannot_delete_self"));
         return;
     }
-    if (loginRequired() && !hasOtherLoginAdmin(user.id)) {
-        QMessageBox::warning(this, tr("Delete User"),
-                             tr("\"%1\" is the last Administrator who can log in. Turn off the login "
-                                "requirement first.").arg(user.username));
-        return;
-    }
-
-    const auto answer = QMessageBox::question(this, tr("Delete User"),
-                                              tr("Delete the user \"%1\"?").arg(user.username),
+    const auto answer = QMessageBox::question(this, tr("user_settings_page.delete_user"),
+                                              tr("user_settings_page.confirm_delete_user").arg(user.username),
                                               QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
     if (answer != QMessageBox::Yes) {
         return;
     }
-    if (!m_database->removeUser(user.id)) {
-        QMessageBox::critical(this, tr("Delete User"), tr("The user could not be deleted."));
-    } else {
-        qInfo() << "User deleted:" << user.username;
-    }
-    refreshUsers();
+    m_client->del("/users/" + user.id, this, [this, user](const ApiResult& result) {
+        if (result.ok) {
+            qInfo() << "User deleted:" << user.username;
+        } else {
+            qWarning() << "User not deleted:" << user.username << result.errorCode << result.errorMessage;
+            QMessageBox::warning(this, tr("user_settings_page.delete_user"),
+                                 result.errorCode == "last_admin"
+                                     ? tr("user_settings_page.last_administrator_delete").arg(user.username)
+                                     : errorText(result, user.username));
+        }
+        refreshUsers();
+    });
 }

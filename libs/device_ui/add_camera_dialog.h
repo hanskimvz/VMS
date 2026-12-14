@@ -4,6 +4,7 @@
 #include <QDialog>
 #include <QLineEdit>
 #include <QSpinBox>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QPushButton>
 #include <QLabel>
@@ -12,7 +13,9 @@
 #include <QTextEdit>
 #include "camera.h"
 
-#include "onvif_client.h"
+#include "onvif_gateway.h"
+class CameraDirectory;
+class EngineClient;
 class StreamReceiver;
 class VideoWidget;
 
@@ -20,11 +23,16 @@ class AddCameraDialog : public QDialog {
     Q_OBJECT
     
 public:
-    explicit AddCameraDialog(OnvifClient* onvifClient, QWidget* parent = nullptr);
+    explicit AddCameraDialog(OnvifGateway* onvifClient, QWidget* parent = nullptr);
     ~AddCameraDialog();
 
     // 새 장치를 추가할 때 미리 채워 두는 계정 이름. 시스템 설정(Network / ONVIF)에서 바꾼다. 기본값 "root".
     static QString defaultUsername();
+    // 수정 모드에서 비밀번호를 다시 넣지 않았을 때의 미리보기는 카메라에 직접 붙을 수 없으므로(화면은 저장된
+    // 비밀번호를 모른다) 엔진의 라이브 중계로 받는다. 그때 쓸 엔진 연결. 프로그램이 시작할 때 한 번 준다.
+    static void setPreviewEngine(EngineClient* client);
+    // 그룹 칸의 목록(이미 쓰이고 있는 그룹 이름)을 여기서 읽는다. 프로그램이 시작할 때 한 번 정한다.
+    static void setGroupDirectory(CameraDirectory* directory);
     
     CameraInfo getCameraInfo() const;
     QString getCameraId() const { return m_editingCameraId; }
@@ -57,7 +65,7 @@ private:
     void startPreview(const QString& rtspUrl);
     void appendLog(const QString& message);
     
-    OnvifClient* m_onvifClient;
+    OnvifGateway* m_onvifClient;
     StreamReceiver* m_previewReceiver = nullptr;
     
     // Basic info
@@ -66,6 +74,10 @@ private:
     QLineEdit* m_serialNumberEdit = nullptr;
     QLineEdit* m_manufacturerEdit = nullptr;
     QComboBox* m_typeCombo = nullptr;
+    QComboBox* m_groupCombo = nullptr;     // 카메라 트리의 그룹. 고르거나 새 이름을 적는다. 빈 칸 = 기본 그룹
+    QCheckBox* m_recordCheck = nullptr;
+    QCheckBox* m_analysisCheck = nullptr;
+    QSpinBox* m_captureIntervalSpin = nullptr;
     
     // ONVIF fields
     QGroupBox* m_onvifGroup = nullptr;
@@ -105,6 +117,14 @@ private:
     QPushButton* m_cancelButton = nullptr;
     
     QString m_editingCameraId;
+    QString m_storedUsername;        // 수정 모드: 엔진에 저장된 계정 이름
+    bool m_hasStoredPassword = false;
+
+    // 수정 모드이고 계정 이름을 그대로 둔 채 비밀번호 칸을 비워 두었다: 엔진에 저장된 계정을 쓴다.
+    bool usesStoredAccount() const;
+    // ONVIF 요청에 쓸 계정을 정한다 (입력한 계정 또는 엔진에 저장된 계정).
+    void applyOnvifAccount();
+    void startRelayPreview();
     QString m_deviceServiceUrl;
     QString m_mediaServiceUrl;
     QString m_mainProfileToken;

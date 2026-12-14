@@ -10,7 +10,7 @@ class QLabel;
 class QLineEdit;
 
 // 사용자 한 명을 추가하거나 수정한다. 수정할 때 비밀번호 칸을 비워 두면 기존 비밀번호를 유지한다.
-// 이름 중복 같은 DB 수준의 검사는 호출한 쪽(UserSettingsPage)이 한다.
+// 비밀번호는 평문으로 돌려준다(엔진이 해시를 만든다). 이름 중복 같은 검사는 엔진이 한다.
 class UserEditDialog : public QDialog {
     Q_OBJECT
 
@@ -20,13 +20,16 @@ public:
     // user.id 가 비어 있으면 추가, 있으면 수정.
     explicit UserEditDialog(const UserAccount& user, QWidget* parent = nullptr);
 
-    // accept 된 뒤의 결과. 새 비밀번호를 넣었으면 passwordHash 가 새로 만들어져 있다.
+    // accept 된 뒤의 결과 (passwordHash 는 쓰지 않는다).
     UserAccount user() const { return m_user; }
+    // 입력한 새 비밀번호. 수정할 때 비워 두었으면 빈 문자열(기존 비밀번호 유지).
+    QString password() const { return m_password; }
 
     void accept() override;
 
 private:
     UserAccount m_user;
+    QString m_password;
 
     QLineEdit* m_usernameEdit = nullptr;
     QLineEdit* m_displayNameEdit = nullptr;

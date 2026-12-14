@@ -1,8 +1,18 @@
 #include "add_camera_dialog.h"
-#include "onvif_client.h"
+#include "onvif_gateway.h"
 #include "stream_receiver.h"
 #include "video_widget.h"
 #include "app_settings.h"
+#include "engine_client.h"
+#include "media_stream.h"
+#include "camera_directory.h"
+
+#include <QPointer>
+
+namespace {
+QPointer<EngineClient> g_previewEngine;
+QPointer<CameraDirectory> g_groupDirectory;
+}
 
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -10,21 +20,32 @@
 #include <QGroupBox>
 #include <QLabel>
 #include <QMessageBox>
+#include <QGuiApplication>
+#include <QScreen>
 #include <QScrollArea>
 #include <QSplitter>
 #include <QTime>
 #include <QThread>
 
-AddCameraDialog::AddCameraDialog(OnvifClient* onvifClient, QWidget* parent)
+AddCameraDialog::AddCameraDialog(OnvifGateway* onvifClient, QWidget* parent)
     : QDialog(parent)
     , m_onvifClient(onvifClient)
 {
-    setWindowTitle(tr("Add Camera"));
+    setWindowTitle(tr("add_camera_dialog.add_camera"));
     setMinimumSize(700, 600);
     
     setupUi();
     setupConnections();
     updateFieldsVisibility();
+
+    // 처음 뜨는 창은 Qt 가 화면 높이의 2/3 까지만 키운다 (1080 화면에서 720). 이 대화상자는 그보다 길어서
+    // 위쪽 칸들이 눌려 글자가 잘렸다. 필요한 높이를 직접 준다 (작은 화면에서는 화면에 들어가는 만큼).
+    const QSize wanted = sizeHint();
+    int available = wanted.height();
+    if (const QScreen* target = parent && parent->screen() ? parent->screen() : QGuiApplication::primaryScreen()) {
+        available = target->availableGeometry().height() - 80;
+    }
+    resize(qMax(700, wanted.width()), qMax(600, qMin(wanted.height(), available)));
 }
 
 QString AddCameraDialog::defaultUsername() {
@@ -48,87 +69,127 @@ void AddCameraDialog::setupUi() {
     leftLayout->setSpacing(10);
     
     // Basic Information
-    QGroupBox* basicGroup = new QGroupBox(tr("Basic Information"), leftWidget);
+    QGroupBox* basicGroup = new QGroupBox(tr("add_camera_dialog.basic_information"), leftWidget);
     QFormLayout* basicLayout = new QFormLayout(basicGroup);
     basicLayout->setSpacing(8);
     
     m_nameEdit = new QLineEdit(basicGroup);
-    m_nameEdit->setPlaceholderText(tr("Enter camera name"));
-    basicLayout->addRow(tr("Name:"), m_nameEdit);
+    m_nameEdit->setPlaceholderText(tr("add_camera_dialog.enter_camera_name"));
+    basicLayout->addRow(tr("add_camera_dialog.name_label"), m_nameEdit);
     
     m_modelEdit = new QLineEdit(basicGroup);
-    m_modelEdit->setPlaceholderText(tr("Device model (auto-detected)"));
+    m_modelEdit->setPlaceholderText(tr("add_camera_dialog.device_model_auto_detected"));
     m_modelEdit->setReadOnly(true);
     m_modelEdit->setStyleSheet("QLineEdit { background-color: #f0f0f0; color: #666; }");
-    basicLayout->addRow(tr("Model:"), m_modelEdit);
+    basicLayout->addRow(tr("add_camera_dialog.model_label"), m_modelEdit);
     
     m_serialNumberEdit = new QLineEdit(basicGroup);
-    m_serialNumberEdit->setPlaceholderText(tr("Serial number (auto-detected)"));
+    m_serialNumberEdit->setPlaceholderText(tr("add_camera_dialog.serial_number_auto_detected"));
     m_serialNumberEdit->setReadOnly(true);
     m_serialNumberEdit->setStyleSheet("QLineEdit { background-color: #f0f0f0; color: #666; }");
-    basicLayout->addRow(tr("Serial Number:"), m_serialNumberEdit);
+    basicLayout->addRow(tr("add_camera_dialog.serial_number_label"), m_serialNumberEdit);
     
     m_manufacturerEdit = new QLineEdit(basicGroup);
-    m_manufacturerEdit->setPlaceholderText(tr("Manufacturer (auto-detected)"));
+    m_manufacturerEdit->setPlaceholderText(tr("add_camera_dialog.manufacturer_auto_detected"));
     m_manufacturerEdit->setReadOnly(true);
     m_manufacturerEdit->setStyleSheet("QLineEdit { background-color: #f0f0f0; color: #666; }");
-    basicLayout->addRow(tr("Manufacturer:"), m_manufacturerEdit);
+    basicLayout->addRow(tr("add_camera_dialog.manufacturer_label"), m_manufacturerEdit);
     
     m_typeCombo = new QComboBox(basicGroup);
-    m_typeCombo->addItem(tr("ONVIF"), static_cast<int>(CameraType::ONVIF));
-    m_typeCombo->addItem(tr("RTSP"), static_cast<int>(CameraType::RTSP));
-    basicLayout->addRow(tr("Type:"), m_typeCombo);
+    m_typeCombo->addItem(tr("add_camera_dialog.onvif"), static_cast<int>(CameraType::ONVIF));
+    m_typeCombo->addItem(tr("add_camera_dialog.rtsp"), static_cast<int>(CameraType::RTSP));
+    basicLayout->addRow(tr("add_camera_dialog.type_label"), m_typeCombo);
+
+    // 녹화하지 않는 카메라로 둘 수 있다. 라이브와 AI 분석은 그대로다.
+    // 카메라 트리의 그룹: 쓰이고 있는 이름에서 고르거나 새 이름을 적는다.
+    m_groupCombo = new QComboBox(basicGroup);
+    m_groupCombo->setEditable(true);
+    m_groupCombo->setInsertPolicy(QComboBox::NoInsert);
+    m_groupCombo->addItem(QString());
+    if (g_groupDirectory) {
+        QStringList names;
+        const QList<CameraInfo> cameras = g_groupDirectory->getAllCameras();
+        for (const CameraInfo& camera : cameras) {
+            if (!camera.group.isEmpty() && !names.contains(camera.group)) {
+                names << camera.group;
+            }
+        }
+        names.sort(Qt::CaseInsensitive);
+        m_groupCombo->addItems(names);
+    }
+    m_groupCombo->lineEdit()->setMaxLength(CameraInfo::kMaxGroupLength);
+    m_groupCombo->lineEdit()->setPlaceholderText(tr("add_camera_dialog.group_placeholder"));
+    m_groupCombo->setToolTip(tr("add_camera_dialog.group_tooltip"));
+    basicLayout->addRow(tr("add_camera_dialog.group_label"), m_groupCombo);
+
+    m_recordCheck = new QCheckBox(tr("add_camera_dialog.record_enabled"), basicGroup);
+    m_recordCheck->setChecked(true);
+    m_recordCheck->setToolTip(tr("add_camera_dialog.record_tooltip"));
+    basicLayout->addRow(QString(), m_recordCheck);
+    // AI 분석(주기 캡처)의 대상에서 이 카메라를 뺄 수 있다. 녹화와 라이브는 그대로다.
+    m_analysisCheck = new QCheckBox(tr("add_camera_dialog.analysis_enabled"), basicGroup);
+    m_analysisCheck->setChecked(true);
+    m_analysisCheck->setToolTip(tr("add_camera_dialog.analysis_tooltip"));
+    basicLayout->addRow(QString(), m_analysisCheck);
+    // 이 카메라만의 캡처 간격. 0 = 시스템 설정의 간격을 따른다.
+    m_captureIntervalSpin = new QSpinBox(basicGroup);
+    m_captureIntervalSpin->setRange(0, 3600);
+    m_captureIntervalSpin->setSpecialValueText(tr("add_camera_dialog.capture_interval_default"));
+    m_captureIntervalSpin->setSuffix(tr("add_camera_dialog.capture_interval_suffix"));
+    m_captureIntervalSpin->setToolTip(tr("add_camera_dialog.capture_interval_tooltip"));
+    basicLayout->addRow(tr("add_camera_dialog.capture_interval_label"), m_captureIntervalSpin);
+    connect(m_analysisCheck, &QCheckBox::toggled, m_captureIntervalSpin, &QSpinBox::setEnabled);
     
     leftLayout->addWidget(basicGroup);
     
     // ONVIF Settings
-    m_onvifGroup = new QGroupBox(tr("ONVIF Connection"), leftWidget);
+    m_onvifGroup = new QGroupBox(tr("add_camera_dialog.onvif_connection"), leftWidget);
     QFormLayout* onvifLayout = new QFormLayout(m_onvifGroup);
     onvifLayout->setSpacing(8);
     
     m_ipEdit = new QLineEdit(m_onvifGroup);
     m_ipEdit->setPlaceholderText("192.168.1.100");
-    onvifLayout->addRow(tr("IP Address:"), m_ipEdit);
+    onvifLayout->addRow(tr("common.ip_address_label"), m_ipEdit);
     
     m_onvifPortSpin = new QSpinBox(m_onvifGroup);
     m_onvifPortSpin->setRange(1, 65535);
     m_onvifPortSpin->setValue(AppSettings().defaultOnvifPort());   // 수정 모드에서는 저장된 값으로 덮어쓴다
-    onvifLayout->addRow(tr("Port:"), m_onvifPortSpin);
+    onvifLayout->addRow(tr("add_camera_dialog.port_label"), m_onvifPortSpin);
     
     m_usernameEdit = new QLineEdit(m_onvifGroup);
     m_usernameEdit->setPlaceholderText(defaultUsername());
     m_usernameEdit->setText(defaultUsername());   // 수정 모드에서는 setCameraInfo 가 저장된 값으로 덮어쓴다
-    onvifLayout->addRow(tr("Username:"), m_usernameEdit);
+    onvifLayout->addRow(tr("common.username_label"), m_usernameEdit);
     
     m_passwordEdit = new QLineEdit(m_onvifGroup);
     m_passwordEdit->setEchoMode(QLineEdit::Password);
-    onvifLayout->addRow(tr("Password:"), m_passwordEdit);
+    onvifLayout->addRow(tr("common.password_label"), m_passwordEdit);
     
     m_onvifPathEdit = new QLineEdit(m_onvifGroup);
     m_onvifPathEdit->setText("/onvif/device_service");
-    onvifLayout->addRow(tr("ONVIF Path:"), m_onvifPathEdit);
+    onvifLayout->addRow(tr("add_camera_dialog.onvif_path_label"), m_onvifPathEdit);
     
     leftLayout->addWidget(m_onvifGroup);
     
     // Profile Selection
-    m_profileGroup = new QGroupBox(tr("Stream Profiles"), leftWidget);
+    m_profileGroup = new QGroupBox(tr("add_camera_dialog.stream_profiles"), leftWidget);
     QVBoxLayout* profileLayout = new QVBoxLayout(m_profileGroup);
     
     // Get Profiles button
     QHBoxLayout* profileBtnLayout = new QHBoxLayout();
     profileBtnLayout->addStretch();
-    m_getProfilesBtn = new QPushButton(tr("Get Profiles"), m_profileGroup);
+    m_getProfilesBtn = new QPushButton(tr("add_camera_dialog.get_profiles"), m_profileGroup);
     profileBtnLayout->addWidget(m_getProfilesBtn);
     profileLayout->addLayout(profileBtnLayout);
     
     // Main Stream
     QFormLayout* mainStreamLayout = new QFormLayout();
-    QLabel* mainLabel = new QLabel(tr("<b>Main Stream</b> (High Quality - for 1-8 channels):"), m_profileGroup);
+    QLabel* mainLabel = new QLabel(tr("add_camera_dialog.main_stream_heading"), m_profileGroup);
     profileLayout->addWidget(mainLabel);
     
     m_mainProfileCombo = new QComboBox(m_profileGroup);
     m_mainProfileCombo->setEnabled(false);
-    mainStreamLayout->addRow(tr("Profile:"), m_mainProfileCombo);
+    mainStreamLayout->addRow(tr("add_camera_dialog.profile_label"), m_mainProfileCombo);
     
     m_mainProfileInfoLabel = new QLabel(m_profileGroup);
     m_mainProfileInfoLabel->setStyleSheet("color: #888;");
@@ -136,19 +197,19 @@ void AddCameraDialog::setupUi() {
     
     m_mainRtspUrlDisplay = new QLineEdit(m_profileGroup);
     m_mainRtspUrlDisplay->setReadOnly(true);
-    m_mainRtspUrlDisplay->setPlaceholderText(tr("Main RTSP URL"));
-    mainStreamLayout->addRow(tr("URL:"), m_mainRtspUrlDisplay);
+    m_mainRtspUrlDisplay->setPlaceholderText(tr("add_camera_dialog.main_rtsp_url"));
+    mainStreamLayout->addRow(tr("add_camera_dialog.url_label"), m_mainRtspUrlDisplay);
     profileLayout->addLayout(mainStreamLayout);
     
     // Sub Stream
     profileLayout->addSpacing(10);
-    QLabel* subLabel = new QLabel(tr("<b>Sub Stream</b> (Low Quality - for 9+ channels):"), m_profileGroup);
+    QLabel* subLabel = new QLabel(tr("add_camera_dialog.sub_stream_heading"), m_profileGroup);
     profileLayout->addWidget(subLabel);
     
     QFormLayout* subStreamLayout = new QFormLayout();
     m_subProfileCombo = new QComboBox(m_profileGroup);
     m_subProfileCombo->setEnabled(false);
-    subStreamLayout->addRow(tr("Profile:"), m_subProfileCombo);
+    subStreamLayout->addRow(tr("add_camera_dialog.profile_label"), m_subProfileCombo);
     
     m_subProfileInfoLabel = new QLabel(m_profileGroup);
     m_subProfileInfoLabel->setStyleSheet("color: #888;");
@@ -156,32 +217,32 @@ void AddCameraDialog::setupUi() {
     
     m_subRtspUrlDisplay = new QLineEdit(m_profileGroup);
     m_subRtspUrlDisplay->setReadOnly(true);
-    m_subRtspUrlDisplay->setPlaceholderText(tr("Sub RTSP URL"));
-    subStreamLayout->addRow(tr("URL:"), m_subRtspUrlDisplay);
+    m_subRtspUrlDisplay->setPlaceholderText(tr("add_camera_dialog.sub_rtsp_url"));
+    subStreamLayout->addRow(tr("add_camera_dialog.url_label"), m_subRtspUrlDisplay);
     profileLayout->addLayout(subStreamLayout);
     
     leftLayout->addWidget(m_profileGroup);
     
     // RTSP Settings (alternative)
-    m_rtspGroup = new QGroupBox(tr("RTSP Settings"), leftWidget);
+    m_rtspGroup = new QGroupBox(tr("add_camera_dialog.rtsp_settings"), leftWidget);
     QFormLayout* rtspLayout = new QFormLayout(m_rtspGroup);
     rtspLayout->setSpacing(8);
     
     m_rtspMainUrlEdit = new QLineEdit(m_rtspGroup);
     m_rtspMainUrlEdit->setPlaceholderText("rtsp://192.168.1.100:554/stream1");
-    rtspLayout->addRow(tr("Main URL:"), m_rtspMainUrlEdit);
+    rtspLayout->addRow(tr("add_camera_dialog.main_url_label"), m_rtspMainUrlEdit);
     
     m_rtspSubUrlEdit = new QLineEdit(m_rtspGroup);
     m_rtspSubUrlEdit->setPlaceholderText("rtsp://192.168.1.100:554/stream2 (optional)");
-    rtspLayout->addRow(tr("Sub URL:"), m_rtspSubUrlEdit);
+    rtspLayout->addRow(tr("add_camera_dialog.sub_url_label"), m_rtspSubUrlEdit);
     
     m_rtspUsernameEdit = new QLineEdit(m_rtspGroup);
-    m_rtspUsernameEdit->setPlaceholderText(tr("(optional)"));
-    rtspLayout->addRow(tr("Username:"), m_rtspUsernameEdit);
+    m_rtspUsernameEdit->setPlaceholderText(tr("add_camera_dialog.optional"));
+    rtspLayout->addRow(tr("common.username_label"), m_rtspUsernameEdit);
     
     m_rtspPasswordEdit = new QLineEdit(m_rtspGroup);
     m_rtspPasswordEdit->setEchoMode(QLineEdit::Password);
-    rtspLayout->addRow(tr("Password:"), m_rtspPasswordEdit);
+    rtspLayout->addRow(tr("common.password_label"), m_rtspPasswordEdit);
     
     leftLayout->addWidget(m_rtspGroup);
     
@@ -194,21 +255,21 @@ void AddCameraDialog::setupUi() {
     QVBoxLayout* rightLayout = new QVBoxLayout(rightWidget);
     rightLayout->setContentsMargins(0, 0, 0, 0);
     
-    m_previewGroup = new QGroupBox(tr("Preview"), rightWidget);
+    m_previewGroup = new QGroupBox(tr("add_camera_dialog.preview"), rightWidget);
     QVBoxLayout* previewLayout = new QVBoxLayout(m_previewGroup);
     
     m_previewWidget = new VideoWidget(m_previewGroup);
     m_previewWidget->setMinimumSize(320, 240);
-    m_previewWidget->setCameraName(tr("No preview"));
+    m_previewWidget->setCameraName(tr("add_camera_dialog.no_preview"));
     previewLayout->addWidget(m_previewWidget);
     
-    m_testButton = new QPushButton(tr("Test Connection"), m_previewGroup);
+    m_testButton = new QPushButton(tr("add_camera_dialog.test_connection"), m_previewGroup);
     previewLayout->addWidget(m_testButton);
     
     rightLayout->addWidget(m_previewGroup);
     
     // Log
-    QGroupBox* logGroup = new QGroupBox(tr("Connection Log"), rightWidget);
+    QGroupBox* logGroup = new QGroupBox(tr("add_camera_dialog.connection_log"), rightWidget);
     QVBoxLayout* logLayout = new QVBoxLayout(logGroup);
     
     m_logEdit = new QTextEdit(logGroup);
@@ -227,12 +288,12 @@ void AddCameraDialog::setupUi() {
     QHBoxLayout* buttonLayout = new QHBoxLayout();
     buttonLayout->addStretch();
     
-    m_okButton = new QPushButton(tr("OK"), this);
+    m_okButton = new QPushButton(tr("common.ok"), this);
     m_okButton->setDefault(true);
     m_okButton->setMinimumWidth(80);
     buttonLayout->addWidget(m_okButton);
     
-    m_cancelButton = new QPushButton(tr("Cancel"), this);
+    m_cancelButton = new QPushButton(tr("add_camera_dialog.cancel"), this);
     m_cancelButton->setMinimumWidth(80);
     buttonLayout->addWidget(m_cancelButton);
     
@@ -252,15 +313,15 @@ void AddCameraDialog::setupConnections() {
     connect(m_cancelButton, &QPushButton::clicked, this, &QDialog::reject);
     
     // ONVIF signals
-    connect(m_onvifClient, &OnvifClient::capabilitiesReceived,
+    connect(m_onvifClient, &OnvifGateway::capabilitiesReceived,
             this, &AddCameraDialog::onCapabilitiesReceived);
-    connect(m_onvifClient, &OnvifClient::deviceInformationReceived,
+    connect(m_onvifClient, &OnvifGateway::deviceInformationReceived,
             this, &AddCameraDialog::onDeviceInformationReceived);
-    connect(m_onvifClient, &OnvifClient::profilesReceived,
+    connect(m_onvifClient, &OnvifGateway::profilesReceived,
             this, &AddCameraDialog::onProfilesReceived);
-    connect(m_onvifClient, &OnvifClient::streamUriReceived,
+    connect(m_onvifClient, &OnvifGateway::streamUriReceived,
             this, &AddCameraDialog::onStreamUriReceived);
-    connect(m_onvifClient, &OnvifClient::error,
+    connect(m_onvifClient, &OnvifGateway::error,
             this, &AddCameraDialog::onOnvifError);
 }
 
@@ -295,7 +356,7 @@ void AddCameraDialog::onTestConnection() {
         QString path = m_onvifPathEdit->text().trimmed();
         
         if (ip.isEmpty()) {
-            QMessageBox::warning(this, tr("Error"), tr("Please enter IP address."));
+            QMessageBox::warning(this, tr("common.error"), tr("add_camera_dialog.please_enter_ip_address"));
             return;
         }
         
@@ -312,22 +373,22 @@ void AddCameraDialog::onTestConnection() {
         m_fallbackMediaUrls.clear();
         m_useGetServices = true; // Try GetServices first
         
-        appendLog(tr("Connecting to %1...").arg(m_deviceServiceUrl));
+        appendLog(tr("add_camera_dialog.connecting_to").arg(m_deviceServiceUrl));
         
-        m_onvifClient->setCredentials(m_usernameEdit->text(), m_passwordEdit->text());
+        applyOnvifAccount();
         m_onvifClient->getServices(m_deviceServiceUrl);
         
         m_testButton->setEnabled(false);
-        m_testButton->setText(tr("Connecting..."));
+        m_testButton->setText(tr("add_camera_dialog.connecting"));
         
     } else {
         QString url = m_rtspMainUrlEdit->text().trimmed();
         if (url.isEmpty()) {
-            QMessageBox::warning(this, tr("Error"), tr("Please enter RTSP URL."));
+            QMessageBox::warning(this, tr("common.error"), tr("add_camera_dialog.please_enter_rtsp_url"));
             return;
         }
         
-        appendLog(tr("Connecting to %1...").arg(url));
+        appendLog(tr("add_camera_dialog.connecting_to").arg(url));
         startPreview(url);
     }
 }
@@ -339,11 +400,11 @@ void AddCameraDialog::onGetProfiles() {
         return;
     }
     
-    appendLog(tr("Getting profiles from %1...").arg(m_mediaServiceUrl));
+    appendLog(tr("add_camera_dialog.getting_profiles_from_ip").arg(m_mediaServiceUrl));
     m_getProfilesBtn->setEnabled(false);
-    m_getProfilesBtn->setText(tr("Loading..."));
+    m_getProfilesBtn->setText(tr("add_camera_dialog.loading"));
     
-    m_onvifClient->setCredentials(m_usernameEdit->text(), m_passwordEdit->text());
+    applyOnvifAccount();
     m_onvifClient->getProfiles(m_mediaServiceUrl);
 }
 
@@ -362,7 +423,7 @@ void AddCameraDialog::onMainProfileChanged(int index) {
     
     // Get stream URI for this profile
     if (!m_mediaServiceUrl.isEmpty()) {
-        appendLog(tr("Getting Main stream URI for %1...").arg(profile.name));
+        appendLog(tr("add_camera_dialog.getting_main_stream_uri_for").arg(profile.name));
         m_pendingStreamUriRequests++;
         
         QTimer::singleShot(500, this, [this, profile]() {
@@ -388,7 +449,7 @@ void AddCameraDialog::onSubProfileChanged(int index) {
     
     // Get stream URI for this profile
     if (!m_mediaServiceUrl.isEmpty()) {
-        appendLog(tr("Getting Sub stream URI for %1...").arg(profile.name));
+        appendLog(tr("add_camera_dialog.getting_sub_stream_uri_for").arg(profile.name));
         m_pendingStreamUriRequests++;
         
         QTimer::singleShot(800, this, [this, profile]() {
@@ -401,12 +462,12 @@ void AddCameraDialog::onSubProfileChanged(int index) {
 
 void AddCameraDialog::onCapabilitiesReceived(const OnvifCapabilities& capabilities) {
     m_testButton->setEnabled(true);
-    m_testButton->setText(tr("Test Connection"));
+    m_testButton->setText(tr("add_camera_dialog.test_connection"));
     
-    appendLog(tr("Capabilities/Services received:"));
-    appendLog(tr("  Media: %1").arg(capabilities.mediaServiceUrl));
+    appendLog(tr("add_camera_dialog.capabilities_services_received_label"));
+    appendLog(tr("add_camera_dialog.log_media_url").arg(capabilities.mediaServiceUrl));
     if (!capabilities.ptzServiceUrl.isEmpty()) {
-        appendLog(tr("  PTZ: %1").arg(capabilities.ptzServiceUrl));
+        appendLog(tr("add_camera_dialog.log_ptz_url").arg(capabilities.ptzServiceUrl));
     }
     
     m_mediaServiceUrl = capabilities.mediaServiceUrl;
@@ -418,14 +479,14 @@ void AddCameraDialog::onCapabilitiesReceived(const OnvifCapabilities& capabiliti
         // If GetServices returned nothing useful, try GetCapabilities
         if (m_useGetServices) {
             m_useGetServices = false;
-            appendLog(tr("GetServices returned no media URL, trying GetCapabilities..."));
+            appendLog(tr("add_camera_dialog.no_media_url_trying_capabilities"));
             m_onvifClient->getCapabilities(m_deviceServiceUrl);
             return;
         }
         
         // Use device_service as media URL (some cameras use single endpoint)
         m_mediaServiceUrl = m_deviceServiceUrl;
-        appendLog(tr("Using device service URL for media: %1").arg(m_mediaServiceUrl));
+        appendLog(tr("add_camera_dialog.using_device_service_url_for_media").arg(m_mediaServiceUrl));
     }
     
     // Some cameras use single endpoint for all services - that's valid!
@@ -437,12 +498,12 @@ void AddCameraDialog::onCapabilitiesReceived(const OnvifCapabilities& capabiliti
     }
     
     // Get device information (manufacturer, model, serial number)
-    appendLog(tr("Getting device information..."));
+    appendLog(tr("add_camera_dialog.getting_device_information"));
     QTimer::singleShot(300, this, [this]() {
         m_onvifClient->getDeviceInformation(m_deviceServiceUrl);
     });
     
-    appendLog(tr("Getting profiles from: %1").arg(m_mediaServiceUrl));
+    appendLog(tr("add_camera_dialog.getting_profiles_from_url").arg(m_mediaServiceUrl));
     
     // Automatically get profiles (with delay to avoid overwhelming camera)
     QTimer::singleShot(800, this, [this]() {
@@ -451,11 +512,11 @@ void AddCameraDialog::onCapabilitiesReceived(const OnvifCapabilities& capabiliti
 }
 
 void AddCameraDialog::onDeviceInformationReceived(const OnvifDeviceInfo& info) {
-    appendLog(tr("Device information received:"));
-    appendLog(tr("  Manufacturer: %1").arg(info.manufacturer));
-    appendLog(tr("  Model: %1").arg(info.model));
-    appendLog(tr("  Serial Number: %1").arg(info.serialNumber));
-    appendLog(tr("  Firmware: %1").arg(info.firmwareVersion));
+    appendLog(tr("add_camera_dialog.device_information_received_label"));
+    appendLog(tr("add_camera_dialog.log_manufacturer").arg(info.manufacturer));
+    appendLog(tr("add_camera_dialog.log_model").arg(info.model));
+    appendLog(tr("add_camera_dialog.log_serial_number").arg(info.serialNumber));
+    appendLog(tr("add_camera_dialog.log_firmware").arg(info.firmwareVersion));
     
     // Update UI fields
     if (!info.model.isEmpty()) {
@@ -471,7 +532,7 @@ void AddCameraDialog::onDeviceInformationReceived(const OnvifDeviceInfo& info) {
 
 void AddCameraDialog::onProfilesReceived(const QList<OnvifProfile>& profiles) {
     m_getProfilesBtn->setEnabled(true);
-    m_getProfilesBtn->setText(tr("Get Profiles"));
+    m_getProfilesBtn->setText(tr("add_camera_dialog.get_profiles"));
     
     m_profiles = profiles;
     m_mainProfileCombo->clear();
@@ -479,7 +540,7 @@ void AddCameraDialog::onProfilesReceived(const QList<OnvifProfile>& profiles) {
     m_mainProfileCombo->setEnabled(!profiles.isEmpty());
     m_subProfileCombo->setEnabled(!profiles.isEmpty());
     
-    appendLog(tr("Found %1 profile(s):").arg(profiles.size()));
+    appendLog(tr("add_camera_dialog.found_profiles").arg(profiles.size()));
     
     // Sort profiles by resolution (highest first)
     QList<OnvifProfile> sortedProfiles = profiles;
@@ -495,7 +556,7 @@ void AddCameraDialog::onProfilesReceived(const QList<OnvifProfile>& profiles) {
         m_mainProfileCombo->addItem(displayText, profile.token);
         m_subProfileCombo->addItem(displayText, profile.token);
         
-        appendLog(tr("  - %1: %2x%3 %4fps %5")
+        appendLog(tr("add_camera_dialog.log_profile_line")
             .arg(profile.name)
             .arg(profile.width)
             .arg(profile.height)
@@ -531,7 +592,7 @@ void AddCameraDialog::onProfilesReceived(const QList<OnvifProfile>& profiles) {
         
         // Get stream URIs for both profiles
         m_pendingStreamUriRequests = 2;
-        appendLog(tr("Getting stream URIs..."));
+        appendLog(tr("add_camera_dialog.getting_stream_uris"));
         
         QTimer::singleShot(500, this, [this, mainProfile]() {
             if (!m_mediaServiceUrl.isEmpty()) {
@@ -565,39 +626,39 @@ void AddCameraDialog::onStreamUriReceived(const QString& profileToken, const QSt
     if (profileToken == m_mainProfileToken) {
         m_mainRtspUrl = uri;
         m_mainRtspUrlDisplay->setText(displayUri);
-        appendLog(tr("Main Stream URI: %1").arg(displayUri));
+        appendLog(tr("add_camera_dialog.main_stream_uri").arg(displayUri));
         
         // Start preview with main stream
         m_pendingStreamUriRequests--;
         if (m_pendingStreamUriRequests <= 0) {
-            appendLog(tr("Starting preview..."));
+            appendLog(tr("add_camera_dialog.starting_preview"));
             startPreview(connectUri);
         }
     } else if (profileToken == m_subProfileToken) {
         m_subRtspUrl = uri;
         m_subRtspUrlDisplay->setText(displayUri);
-        appendLog(tr("Sub Stream URI: %1").arg(displayUri));
+        appendLog(tr("add_camera_dialog.sub_stream_uri").arg(displayUri));
         m_pendingStreamUriRequests--;
     } else {
         // Unknown profile, treat as main
         m_mainRtspUrl = uri;
         m_mainRtspUrlDisplay->setText(displayUri);
-        appendLog(tr("Stream URI: %1").arg(displayUri));
+        appendLog(tr("add_camera_dialog.stream_uri").arg(displayUri));
         
-        appendLog(tr("Starting preview..."));
+        appendLog(tr("add_camera_dialog.starting_preview"));
         startPreview(connectUri);
     }
 }
 
 void AddCameraDialog::onOnvifError(const QString& message) {
-    appendLog(tr("Error: %1").arg(message));
+    appendLog(tr("common.error_with_message").arg(message));
     
     // If we have fallback URLs to try for media service
     if (message.contains("Not Found") && !m_fallbackMediaUrls.isEmpty()) {
         m_mediaServiceUrl = m_fallbackMediaUrls.takeFirst();
-        appendLog(tr("Trying alternative media URL: %1").arg(m_mediaServiceUrl));
+        appendLog(tr("add_camera_dialog.trying_alternative_media_url").arg(m_mediaServiceUrl));
         
-        m_onvifClient->setCredentials(m_usernameEdit->text(), m_passwordEdit->text());
+        applyOnvifAccount();
         m_onvifClient->getProfiles(m_mediaServiceUrl);
         return;
     }
@@ -605,17 +666,77 @@ void AddCameraDialog::onOnvifError(const QString& message) {
     // Handle 503 Service Not Available - camera might be busy
     if (message.contains("503") || message.contains("Service Not Available") || 
         message.contains("Service Unavailable")) {
-        appendLog(tr("Camera is busy. Please wait a moment and try again."));
-        appendLog(tr("Tip: Close other connections to this camera if any."));
+        appendLog(tr("add_camera_dialog.camera_busy"));
+        appendLog(tr("add_camera_dialog.camera_busy_tip"));
     }
     
     m_testButton->setEnabled(true);
-    m_testButton->setText(tr("Test Connection"));
+    m_testButton->setText(tr("add_camera_dialog.test_connection"));
     m_getProfilesBtn->setEnabled(true);
-    m_getProfilesBtn->setText(tr("Get Profiles"));
+    m_getProfilesBtn->setText(tr("add_camera_dialog.get_profiles"));
+}
+
+void AddCameraDialog::setGroupDirectory(CameraDirectory* directory) {
+    g_groupDirectory = directory;
+}
+
+void AddCameraDialog::setPreviewEngine(EngineClient* client) {
+    g_previewEngine = client;
+}
+
+bool AddCameraDialog::usesStoredAccount() const {
+    if (!isEditMode() || !m_hasStoredPassword) {
+        return false;
+    }
+    const bool onvif = static_cast<CameraType>(m_typeCombo->currentData().toInt()) == CameraType::ONVIF;
+    const QLineEdit* userEdit = onvif ? m_usernameEdit : m_rtspUsernameEdit;
+    const QLineEdit* passwordEdit = onvif ? m_passwordEdit : m_rtspPasswordEdit;
+    return passwordEdit->text().isEmpty() && userEdit->text() == m_storedUsername;
+}
+
+void AddCameraDialog::applyOnvifAccount() {
+    if (usesStoredAccount()) {
+        m_onvifClient->useCameraAccount(m_editingCameraId);
+    } else {
+        m_onvifClient->setCredentials(m_usernameEdit->text(), m_passwordEdit->text());
+    }
+}
+
+// 저장된 계정을 쓰는 동안의 미리보기: 등록된 카메라의 메인 스트림을 엔진의 중계로 받는다.
+// (방금 조회한 새 주소가 아니라 지금 등록되어 있는 스트림이다. 새 주소를 보려면 비밀번호를 넣는다.)
+void AddCameraDialog::startRelayPreview() {
+    stopPreview();
+    if (!g_previewEngine || !g_previewEngine->isConnected()) {
+        appendLog(tr("add_camera_dialog.preview_needs_password"));
+        return;
+    }
+    m_previewReceiver = new StreamReceiver(this);
+    m_previewReceiver->openRelay();
+    StreamReceiver* receiver = m_previewReceiver;
+    auto* media = new MediaStream(g_previewEngine, receiver);   // 리시버와 함께 지워진다
+    connect(media, &MediaStream::infoReceived, receiver,
+            [receiver](const QList<MediaTrackInfo>& tracks) { receiver->setRelayTracks(tracks); });
+    connect(media, &MediaStream::frameReceived, receiver,
+            [receiver](const MediaFrameHeader& header, const QByteArray& payload) { receiver->pushRelayFrame(header, payload); });
+    connect(media, &MediaStream::failed, this, [this](const QString& code, const QString& message) {
+        appendLog(tr("common.error_with_message").arg(QString("%1 (%2)").arg(message, code)));
+    });
+    m_previewWidget->setStreamReceiver(m_previewReceiver);
+    m_previewWidget->setCameraName(tr("add_camera_dialog.preview"));
+    m_previewReceiver->start();
+    media->openLive(m_editingCameraId, false);
+    appendLog(tr("add_camera_dialog.preview_from_engine"));
 }
 
 void AddCameraDialog::startPreview(const QString& rtspUrl) {
+    if (usesStoredAccount()) {
+        startRelayPreview();
+        m_testButton->setEnabled(true);
+        m_testButton->setText(tr("add_camera_dialog.test_connection"));
+        m_getProfilesBtn->setEnabled(true);
+        m_getProfilesBtn->setText(tr("add_camera_dialog.get_profiles"));
+        return;
+    }
     stopPreview();
     
     m_previewReceiver = new StreamReceiver(this);
@@ -631,22 +752,35 @@ void AddCameraDialog::startPreview(const QString& rtspUrl) {
         password = m_rtspPasswordEdit->text();
     }
     
-    if (m_previewReceiver->open(rtspUrl, username, password)) {
-        m_previewWidget->setStreamReceiver(m_previewReceiver);
-        m_previewWidget->setCameraName(tr("Preview"));
-        m_previewReceiver->start();
-        appendLog(tr("Preview started successfully"));
-        
-        m_testButton->setEnabled(true);
-        m_testButton->setText(tr("Test Connection"));
-    } else {
-        appendLog(tr("Failed to open stream"));
-        delete m_previewReceiver;
-        m_previewReceiver = nullptr;
-        
-        m_testButton->setEnabled(true);
-        m_testButton->setText(tr("Test Connection"));
-    }
+    // 접속은 리시버의 스레드가 한다: 닿지 않는 주소여도 대화상자가 멈추지 않는다. 결과는 시그널로 온다.
+    StreamReceiver* receiver = m_previewReceiver;
+    connect(receiver, &StreamReceiver::connected, this, [this, receiver]() {
+        if (receiver == m_previewReceiver) {
+            appendLog(tr("add_camera_dialog.preview_started_successfully"));
+        }
+    });
+    connect(receiver, &StreamReceiver::error, this, [this, receiver](const QString& message) {
+        if (receiver != m_previewReceiver) {
+            return;   // 그사이 다른 미리보기로 바뀌었다
+        }
+        appendLog(tr("add_camera_dialog.failed_to_open_stream") + QString(" (%1)").arg(message));
+    });
+    // 접속하지 못했거나 도중에 끊겼다: 스레드가 끝났으니 미리보기를 치운다. 리시버를 그 시그널 안에서 지우지 않게 한 박자 뒤에 한다.
+    connect(receiver, &StreamReceiver::disconnected, this, [this, receiver]() {
+        QMetaObject::invokeMethod(this, [this, receiver]() {
+            if (receiver == m_previewReceiver) {
+                stopPreview();
+            }
+        }, Qt::QueuedConnection);
+    });
+    m_previewReceiver->open(rtspUrl, username, password);
+    m_previewWidget->setStreamReceiver(m_previewReceiver);
+    m_previewWidget->setCameraName(tr("add_camera_dialog.preview"));
+    m_previewReceiver->start();
+    appendLog(tr("add_camera_dialog.preview_connecting"));
+
+    m_testButton->setEnabled(true);
+    m_testButton->setText(tr("add_camera_dialog.test_connection"));
 }
 
 void AddCameraDialog::stopPreview() {
@@ -679,7 +813,7 @@ void AddCameraDialog::validate() {
     QString name = m_nameEdit->text().trimmed();
     
     if (name.isEmpty()) {
-        QMessageBox::warning(this, tr("Validation Error"), tr("Please enter a camera name."));
+        QMessageBox::warning(this, tr("add_camera_dialog.validation_error"), tr("add_camera_dialog.please_enter_a_camera_name"));
         m_nameEdit->setFocus();
         return;
     }
@@ -689,14 +823,14 @@ void AddCameraDialog::validate() {
     if (type == CameraType::ONVIF) {
         QString ip = m_ipEdit->text().trimmed();
         if (ip.isEmpty()) {
-            QMessageBox::warning(this, tr("Validation Error"), tr("Please enter an IP address."));
+            QMessageBox::warning(this, tr("add_camera_dialog.validation_error"), tr("add_camera_dialog.please_enter_an_ip_address"));
             m_ipEdit->setFocus();
             return;
         }
     } else if (type == CameraType::RTSP) {
         QString url = m_rtspMainUrlEdit->text().trimmed();
         if (url.isEmpty()) {
-            QMessageBox::warning(this, tr("Validation Error"), tr("Please enter Main RTSP URL."));
+            QMessageBox::warning(this, tr("add_camera_dialog.validation_error"), tr("add_camera_dialog.please_enter_main_rtsp_url"));
             m_rtspMainUrlEdit->setFocus();
             return;
         }
@@ -714,6 +848,12 @@ CameraInfo AddCameraDialog::getCameraInfo() const {
     info.serialNumber = m_serialNumberEdit->text().trimmed();
     info.manufacturer = m_manufacturerEdit->text().trimmed();
     info.type = static_cast<CameraType>(m_typeCombo->currentData().toInt());
+    info.group = m_groupCombo->currentText().simplified();
+    info.recordEnabled = m_recordCheck->isChecked();
+    info.analysisEnabled = m_analysisCheck->isChecked();
+    // 1~4 초는 받지 않는 값이다 (엔진의 범위는 0 또는 5~3600): 가장 짧은 간격으로 올린다.
+    const int captureInterval = m_captureIntervalSpin->value();
+    info.captureIntervalSeconds = (captureInterval > 0 && captureInterval < 5) ? 5 : captureInterval;
     
     if (info.type == CameraType::ONVIF) {
         info.ip = m_ipEdit->text().trimmed();
@@ -762,8 +902,19 @@ void AddCameraDialog::setDeviceInfo(const QString& ip, const QString& name, cons
 
 void AddCameraDialog::setCameraInfo(const CameraInfo& info) {
     m_editingCameraId = info.id;
+    m_storedUsername = info.username;
+    // 엔진의 목록에서 온 정보에는 비밀번호가 없고 "있다"는 표시만 있다. 칸을 비워 두면 저장된 것을 유지한다.
+    m_hasStoredPassword = info.hasPassword && info.password.isEmpty() && !info.id.isEmpty();
+    if (m_hasStoredPassword) {
+        m_passwordEdit->setPlaceholderText(tr("add_camera_dialog.password_unchanged"));
+        m_rtspPasswordEdit->setPlaceholderText(tr("add_camera_dialog.password_unchanged"));
+    }
     
     m_nameEdit->setText(info.name);
+    m_groupCombo->setCurrentText(info.group);
+    m_recordCheck->setChecked(info.recordEnabled);
+    m_analysisCheck->setChecked(info.analysisEnabled);
+    m_captureIntervalSpin->setValue(info.captureIntervalSeconds);
     m_modelEdit->setText(info.model);
     m_serialNumberEdit->setText(info.serialNumber);
     m_manufacturerEdit->setText(info.manufacturer);
@@ -791,5 +942,5 @@ void AddCameraDialog::setCameraInfo(const CameraInfo& info) {
     }
     
     updateFieldsVisibility();
-    setWindowTitle(tr("Edit Camera"));
+    setWindowTitle(tr("add_camera_dialog.edit_camera"));
 }

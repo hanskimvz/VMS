@@ -9,7 +9,6 @@ add_library(vms_device_ui STATIC
 )
 target_include_directories(vms_device_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(vms_device_ui PUBLIC
-    vms_device
     vms_stream
     vms_ui_common
     Qt6::Widgets

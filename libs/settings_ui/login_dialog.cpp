@@ -1,6 +1,6 @@
 #include "login_dialog.h"
 #include "app_settings.h"
-#include "database.h"
+#include "user_store.h"
 
 #include <QDebug>
 #include <QDialogButtonBox>
@@ -11,18 +11,18 @@
 #include <QTimer>
 #include <QVBoxLayout>
 
-LoginDialog::LoginDialog(Database* database, QWidget* parent)
+LoginDialog::LoginDialog(UserStore* database, QWidget* parent)
     : QDialog(parent)
     , m_database(database)
 {
-    setWindowTitle(tr("VMS Login"));
+    setWindowTitle(tr("login_dialog.window_title"));
     setMinimumWidth(340);
 
     auto* layout = new QVBoxLayout(this);
     layout->setSpacing(12);
 
     const QString systemName = AppSettings().systemName();
-    auto* titleLabel = new QLabel(systemName.isEmpty() ? tr("Log in to VMS") : tr("Log in to %1").arg(systemName),
+    auto* titleLabel = new QLabel(systemName.isEmpty() ? tr("login_dialog.log_in_to_vms") : tr("login_dialog.log_in_to_system").arg(systemName),
                                   this);
     titleLabel->setStyleSheet("font-size: 15px; font-weight: bold; color: #4da6ff;");
     layout->addWidget(titleLabel);
@@ -31,10 +31,10 @@ LoginDialog::LoginDialog(Database* database, QWidget* parent)
     form->setSpacing(10);
     m_usernameEdit = new QLineEdit(this);
     m_usernameEdit->setMaxLength(32);
-    form->addRow(tr("Username:"), m_usernameEdit);
+    form->addRow(tr("common.username_label"), m_usernameEdit);
     m_passwordEdit = new QLineEdit(this);
     m_passwordEdit->setEchoMode(QLineEdit::Password);
-    form->addRow(tr("Password:"), m_passwordEdit);
+    form->addRow(tr("common.password_label"), m_passwordEdit);
     layout->addLayout(form);
 
     m_errorLabel = new QLabel(this);
@@ -44,7 +44,7 @@ LoginDialog::LoginDialog(Database* database, QWidget* parent)
     layout->addWidget(m_errorLabel);
 
     auto* buttons = new QDialogButtonBox(this);
-    m_loginBtn = buttons->addButton(tr("Log In"), QDialogButtonBox::AcceptRole);
+    m_loginBtn = buttons->addButton(tr("login_dialog.log_in"), QDialogButtonBox::AcceptRole);
     buttons->addButton(QDialogButtonBox::Cancel);
     m_loginBtn->setDefault(true);
     connect(buttons, &QDialogButtonBox::accepted, this, &LoginDialog::accept);
@@ -71,7 +71,7 @@ void LoginDialog::accept() {
         return;   // 대기 중에 Enter 로 들어온 경우
     }
     if (!m_database || !m_database->isOpen()) {
-        showError(tr("The user database is not available."));
+        showError(tr("login_dialog.database_unavailable"));
         return;
     }
 
@@ -81,17 +81,18 @@ void LoginDialog::accept() {
     // 이름이 없는지, 비밀번호가 틀렸는지, 꺼진 계정인지는 구분해서 알려 주지 않는다.
     if (!user.isValid() || !user.enabled || !user.checkPassword(m_passwordEdit->text())) {
         qWarning() << "Login failed for user:" << username;
-        showError(tr("The username or password is incorrect."));
+        showError(tr("login_dialog.wrong_credentials"));
         return;
     }
     if (m_administratorOnly && !user.isAdministrator()) {
         qWarning() << "Login refused, not an administrator:" << username;
-        showError(tr("Only an Administrator can open this program."));
+        showError(tr("login_dialog.administrator_only"));
         return;
     }
 
+    // DB 는 읽기 전용으로 열려 있다(쓰는 것은 엔진뿐이다). 그래서 마지막 로그인 시각은 여기서 적지 않는다.
+    // TODO: 로그인이 엔진(POST /auth/login)으로 옮겨 가면 그쪽에서 적는다.
     user.lastLogin = QDateTime::currentDateTimeUtc();
-    m_database->saveUser(user);
     m_user = user;
     qInfo() << "User logged in:" << user.username << "role:" << userRoleName(user.role);
 

@@ -2,6 +2,7 @@
 #define ONVIF_CLIENT_H
 
 #include <QObject>
+#include "onvif_gateway.h"
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QUdpSocket>
@@ -11,77 +12,9 @@
 #include <QTimer>
 #include <QMap>
 
-struct OnvifDevice {
-    QString address;
-    QString name;
-    QString manufacturer;
-    QString model;
-    QString xaddr;
-    QString serviceUrl;
-    QString serialNumber;
-    QString firmwareVersion;
-};
-
-struct OnvifCapabilities {
-    QString mediaServiceUrl;
-    QString ptzServiceUrl;
-    QString imagingServiceUrl;
-    QString eventsServiceUrl;
-    QString deviceServiceUrl;
-};
-
-struct OnvifDeviceInfo {
-    QString manufacturer;
-    QString model;
-    QString firmwareVersion;
-    QString serialNumber;
-    QString hardwareId;
-};
-
-struct OnvifProfile {
-    QString token;
-    QString name;
-    int width = 0;
-    int height = 0;
-    int fps = 0;
-    QString encoding;
-    QString streamUri;
-};
-
-enum class PtzAction {
-    Stop,
-    Up,
-    Down,
-    Left,
-    Right,
-    UpLeft,
-    UpRight,
-    DownLeft,
-    DownRight,
-    ZoomIn,
-    ZoomOut
-};
-
-struct NetworkInterface {
-    QString token;           // Interface token (e.g., "eth0")
-    QString name;            // Friendly name
-    QString macAddress;
-    bool enabled = true;
-    
-    // IPv4 settings
-    bool dhcpEnabled = false;
-    QString ipAddress;
-    int prefixLength = 24;   // Subnet mask as prefix (24 = 255.255.255.0)
-    QString gateway;
-    
-    // DNS
-    QStringList dnsServers;
-    
-    // For response
-    bool rebootNeeded = false;
-};
-
-class OnvifClient : public QObject {
+// 카메라와 직접 ONVIF 로 통신하는 구현. 화면 코드는 이 클래스가 아니라 OnvifGateway 를 쓴다.
+// 결과 시그널은 OnvifGateway 에 선언되어 있다.
+class OnvifClient : public OnvifGateway {
     Q_OBJECT
     
 public:
@@ -89,43 +22,30 @@ public:
     ~OnvifClient();
     
     // WS-Discovery 프로브를 보낸다. localAddresses 가 비어 있으면 사용 가능한 모든 IPv4 인터페이스로 보낸다.
-    void discover(int timeout = 3000, const QList<QHostAddress>& localAddresses = QList<QHostAddress>());
-    void stopDiscovery();
+    void discover(int timeout = 3000, const QList<QHostAddress>& localAddresses = QList<QHostAddress>()) override;
+    void stopDiscovery() override;
     
-    void setCredentials(const QString& username, const QString& password);
+    void setCredentials(const QString& username, const QString& password) override;
     
-    void getCapabilities(const QString& deviceServiceUrl);
-    void getServices(const QString& deviceServiceUrl);
-    void getDeviceInformation(const QString& deviceServiceUrl);
-    void getProfiles(const QString& mediaServiceUrl);
-    void getStreamUri(const QString& mediaServiceUrl, const QString& profileToken);
+    void getCapabilities(const QString& deviceServiceUrl) override;
+    void getServices(const QString& deviceServiceUrl) override;
+    void getDeviceInformation(const QString& deviceServiceUrl) override;
+    void getProfiles(const QString& mediaServiceUrl) override;
+    void getStreamUri(const QString& mediaServiceUrl, const QString& profileToken) override;
     void ptzMove(const QString& ptzServiceUrl, const QString& profileToken, 
-                 PtzAction action, float speed = 0.5f);
+                 PtzAction action, float speed = 0.5f) override;
     
     // Network management
-    void getNetworkInterfaces(const QString& deviceServiceUrl);
-    void setNetworkInterfaces(const QString& deviceServiceUrl, const NetworkInterface& config);
-    void getNetworkDefaultGateway(const QString& deviceServiceUrl);
-    void setNetworkDefaultGateway(const QString& deviceServiceUrl, const QString& gateway);
-    void systemReboot(const QString& deviceServiceUrl);
+    void getNetworkInterfaces(const QString& deviceServiceUrl) override;
+    void setNetworkInterfaces(const QString& deviceServiceUrl, const NetworkInterface& config) override;
+    void getNetworkDefaultGateway(const QString& deviceServiceUrl) override;
+    void setNetworkDefaultGateway(const QString& deviceServiceUrl, const QString& gateway) override;
+    void systemReboot(const QString& deviceServiceUrl) override;
     
     // 현재 연결 정보
     OnvifCapabilities currentCapabilities() const { return m_capabilities; }
     QList<OnvifProfile> currentProfiles() const { return m_profiles; }
     QString currentStreamUri() const { return m_currentStreamUri; }
-    
-signals:
-    void deviceDiscovered(const OnvifDevice& device);
-    void discoveryFinished();
-    void discoveryInfo(const QString& message);   // 어느 인터페이스로 보냈는지 등 진행 정보
-    void capabilitiesReceived(const OnvifCapabilities& capabilities);
-    void deviceInformationReceived(const OnvifDeviceInfo& info);
-    void profilesReceived(const QList<OnvifProfile>& profiles);
-    void streamUriReceived(const QString& profileToken, const QString& uri);
-    void networkInterfacesReceived(const QList<NetworkInterface>& interfaces);
-    void networkSettingsChanged(bool rebootNeeded);
-    void systemRebooting();
-    void error(const QString& message);
     
 private slots:
     void onDiscoveryReadyRead();
@@ -137,8 +57,14 @@ private:
     QString createGetCapabilitiesRequest() const;
     QString createGetServicesRequest() const;
     QString createGetDeviceInformationRequest() const;
-    QString createGetProfilesRequest() const;
-    QString createGetStreamUriRequest(const QString& profileToken) const;
+    QString createGetProfilesRequest(bool media2) const;
+    QString createGetStreamUriRequest(const QString& profileToken, bool media2) const;
+    // Media(ver10) 와 Media2(ver20) 두 형식. 공개 함수는 ver10 으로 먼저 묻고, 카메라가 그것을 모르면(오류, 프로파일 0개)
+    // 같은 주소에 ver20 으로 한 번 더 묻는다. 요청마다 새 객체를 쓰는 엔진(OnvifService)에서도 되도록 상태를 두지 않는다.
+    // firstError: ver20 도 실패했을 때 내보낼 ver10 의 오류.
+    void sendGetProfiles(const QString& mediaServiceUrl, bool media2, const QString& firstError = QString());
+    void sendGetStreamUri(const QString& mediaServiceUrl, const QString& profileToken, bool media2,
+                          const QString& firstError = QString());
     QString createPtzMoveRequest(const QString& profileToken, PtzAction action, float speed) const;
     QString createPtzStopRequest(const QString& profileToken) const;
     
@@ -150,9 +76,10 @@ private:
     void parseCapabilitiesResponse(const QByteArray& data);
     void parseServicesResponse(const QByteArray& data);
     void parseDeviceInformationResponse(const QByteArray& data);
-    void parseProfilesResponse(const QByteArray& data);
+    QList<OnvifProfile> parseProfilesResponse(const QByteArray& data) const;
     void parseStreamUriResponse(const QByteArray& data, const QString& profileToken);
     void parseNetworkInterfacesResponse(const QByteArray& data);
+    void parseNetworkGatewayResponse(const QByteArray& data);
     void parseSetNetworkInterfacesResponse(const QByteArray& data);
     
     QString createGetNetworkInterfacesRequest() const;

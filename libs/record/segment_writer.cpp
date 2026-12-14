@@ -1,4 +1,5 @@
 #include "segment_writer.h"
+#include <QFile>
 #include <QDir>
 #include <QFileInfo>
 
@@ -85,6 +86,13 @@ bool SegmentWriter::write(AVPacket* packet, const AVStream* inputStream, QString
     const int in = packet->stream_index;
     if (in < 0 || in >= static_cast<int>(m_streamMap.size()) || m_streamMap[in] < 0) {
         return true;
+    }
+    // 시험용: VMS_TEST_WRITE_FAIL_FILE 에 적은 파일이 있는 동안 쓰기가 실패한 것으로 친다
+    // (가득 찬 디스크를 만들지 않고 세그먼트 도중의 쓰기 실패를 일으켜 보려는 것).
+    static const QString failFlag = qEnvironmentVariable("VMS_TEST_WRITE_FAIL_FILE");
+    if (!failFlag.isEmpty() && QFile::exists(failFlag)) {
+        *error = "Simulated write error (VMS_TEST_WRITE_FAIL_FILE)";
+        return false;
     }
     const int outIndex = m_streamMap[in];
     const AVStream* out = m_ctx->streams[outIndex];

@@ -6,7 +6,7 @@
 #include <QUrl>
 
 DeviceDiscovery::DeviceDiscovery(QObject* parent)
-    : QObject(parent)
+    : DiscoveryGateway(parent)
 {
     m_discoveryTimer = new QTimer(this);
     m_discoveryTimer->setSingleShot(true);
@@ -20,6 +20,14 @@ DeviceDiscovery::DeviceDiscovery(QObject* parent)
 
 DeviceDiscovery::~DeviceDiscovery() {
     stopDiscovery();
+}
+
+void DeviceDiscovery::requestInterfaces() {
+    QList<DiscoveryInterface> result;
+    for (const LocalInterface& li : discoveryInterfaces()) {
+        result.append(DiscoveryInterface{li.address.toString(), li.label()});
+    }
+    emit interfacesListed(result);
 }
 
 void DeviceDiscovery::startDiscovery(int timeout, const QList<QHostAddress>& localAddresses) {

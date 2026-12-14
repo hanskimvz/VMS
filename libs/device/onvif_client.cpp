@@ -15,7 +15,7 @@
 const QString OnvifClient::WS_DISCOVERY_ADDRESS = "239.255.255.250";
 
 OnvifClient::OnvifClient(QObject* parent)
-    : QObject(parent)
+    : OnvifGateway(parent)
     , m_networkManager(new QNetworkAccessManager(this))
     , m_discoveryTimer(new QTimer(this))
 {
@@ -452,45 +452,75 @@ void OnvifClient::parseCapabilitiesResponse(const QByteArray& data) {
 }
 
 void OnvifClient::getProfiles(const QString& mediaServiceUrl) {
+    sendGetProfiles(mediaServiceUrl, false);
+}
+
+void OnvifClient::sendGetProfiles(const QString& mediaServiceUrl, bool media2, const QString& firstError) {
     m_currentMediaUrl = mediaServiceUrl;
-    
-    QString body = createGetProfilesRequest();
+
+    QString body = createGetProfilesRequest(media2);
     QString envelope = createSoapEnvelope(body);
-    
+
     QUrl url(mediaServiceUrl);
     QNetworkRequest request{url};
     request.setHeader(QNetworkRequest::ContentTypeHeader, "application/soap+xml; charset=utf-8");
-    request.setRawHeader("SOAPAction", "\"http://www.onvif.org/ver10/media/wsdl/GetProfiles\"");
-    
+    request.setRawHeader("SOAPAction", media2 ? "\"http://www.onvif.org/ver20/media/wsdl/GetProfiles\""
+                                              : "\"http://www.onvif.org/ver10/media/wsdl/GetProfiles\"");
+
     // HTTP Basic 을 선제적으로 보내면 비밀번호가 매 요청마다 평문으로 나간다.
     // 인증은 SOAP 본문의 WS-Security 다이제스트와, 401 챌린지에 답하는 authenticationRequired 핸들러로만 한다.
-    
+
     QNetworkReply* reply = m_networkManager->post(request, envelope.toUtf8());
     reply->setProperty("requestType", "GetProfiles");
+    reply->setProperty("media2", media2);
+    reply->setProperty("firstError", firstError);
 }
 
-QString OnvifClient::createGetProfilesRequest() const {
+QString OnvifClient::createGetProfilesRequest(bool media2) const {
+    if (media2) {
+        // Type 을 주지 않으면 Media2 는 설정(해상도, 코덱, PTZ)을 빼고 답한다.
+        return QString("<tr2:GetProfiles xmlns:tr2=\"http://www.onvif.org/ver20/media/wsdl\">"
+                       "<tr2:Type>VideoEncoder</tr2:Type>"
+                       "<tr2:Type>PTZ</tr2:Type>"
+                       "</tr2:GetProfiles>");
+    }
     return QString("<trt:GetProfiles xmlns:trt=\"http://www.onvif.org/ver10/media/wsdl\"/>");
 }
 
 void OnvifClient::getStreamUri(const QString& mediaServiceUrl, const QString& profileToken) {
-    QString body = createGetStreamUriRequest(profileToken);
+    sendGetStreamUri(mediaServiceUrl, profileToken, false);
+}
+
+void OnvifClient::sendGetStreamUri(const QString& mediaServiceUrl, const QString& profileToken, bool media2,
+                                   const QString& firstError) {
+    QString body = createGetStreamUriRequest(profileToken, media2);
     QString envelope = createSoapEnvelope(body);
-    
+
     QUrl url(mediaServiceUrl);
     QNetworkRequest request{url};
     request.setHeader(QNetworkRequest::ContentTypeHeader, "application/soap+xml; charset=utf-8");
-    request.setRawHeader("SOAPAction", "\"http://www.onvif.org/ver10/media/wsdl/GetStreamUri\"");
-    
+    request.setRawHeader("SOAPAction", media2 ? "\"http://www.onvif.org/ver20/media/wsdl/GetStreamUri\""
+                                              : "\"http://www.onvif.org/ver10/media/wsdl/GetStreamUri\"");
+
     // HTTP Basic 을 선제적으로 보내면 비밀번호가 매 요청마다 평문으로 나간다.
     // 인증은 SOAP 본문의 WS-Security 다이제스트와, 401 챌린지에 답하는 authenticationRequired 핸들러로만 한다.
-    
+
     QNetworkReply* reply = m_networkManager->post(request, envelope.toUtf8());
     reply->setProperty("requestType", "GetStreamUri");
     reply->setProperty("profileToken", profileToken);
+    reply->setProperty("media2", media2);
+    reply->setProperty("firstError", firstError);
 }
 
-QString OnvifClient::createGetStreamUriRequest(const QString& profileToken) const {
+QString OnvifClient::createGetStreamUriRequest(const QString& profileToken, bool media2) const {
+    if (media2) {
+        return QString(
+            "<tr2:GetStreamUri xmlns:tr2=\"http://www.onvif.org/ver20/media/wsdl\">"
+            "<tr2:Protocol>RTSP</tr2:Protocol>"
+            "<tr2:ProfileToken>%1</tr2:ProfileToken>"
+            "</tr2:GetStreamUri>"
+        ).arg(profileToken);
+    }
     return QString(
         "<trt:GetStreamUri xmlns:trt=\"http://www.onvif.org/ver10/media/wsdl\">"
         "<trt:StreamSetup>"
@@ -637,6 +667,12 @@ void OnvifClient::onHttpFinished(QNetworkReply* reply) {
         // 500/503 은 카메라가 잠시 바쁜 경우가 많아 재시도한다. 문자열 매칭 대신 상태 코드를 본다.
         int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         bool shouldRetry = (httpStatus == 500 || httpStatus == 503);
+        // "그런 요청은 모른다"는 오류는 바쁜 것이 아니다: 기다렸다 다시 묻지 않는다 (Media2 만 있는 카메라의 ver10 요청 등).
+        const bool isMediaRequest = (requestType == "GetProfiles" || requestType == "GetStreamUri");
+        const bool media2 = reply->property("media2").toBool();
+        if (data.contains("ActionNotSupported") || data.contains("not implemented") || data.contains("UnknownAction")) {
+            shouldRetry = false;
+        }
         
         if (shouldRetry) {
             int retries = m_retryCount.value(requestUrl, 0);
@@ -653,7 +689,21 @@ void OnvifClient::onHttpFinished(QNetworkReply* reply) {
         }
         
         m_retryCount.remove(requestUrl);
-        emit error(QString("HTTP error: %1").arg(errorStr));
+        if (isMediaRequest && !media2) {
+            // ver10 Media 로 안 됐다. Media2 만 구현한 카메라일 수 있으니 같은 주소에 ver20 으로 한 번 묻는다.
+            qInfo().noquote() << requestType << "(Media ver10) failed:" << errorStr << "- trying Media2";
+            const QString firstError = QString("HTTP error: %1").arg(errorStr);
+            if (requestType == "GetProfiles") {
+                sendGetProfiles(requestUrl, true, firstError);
+            } else {
+                sendGetStreamUri(requestUrl, reply->property("profileToken").toString(), true, firstError);
+            }
+            reply->deleteLater();
+            return;
+        }
+        // Media2 로도 안 됐으면 처음(ver10)의 오류를 알린다: 대부분의 카메라에서는 그쪽이 진짜 이유다.
+        const QString firstError = reply->property("firstError").toString();
+        emit error(firstError.isEmpty() ? QString("HTTP error: %1").arg(errorStr) : firstError);
         reply->deleteLater();
         return;
     }
@@ -670,7 +720,16 @@ void OnvifClient::onHttpFinished(QNetworkReply* reply) {
     } else if (requestType == "GetDeviceInformation") {
         parseDeviceInformationResponse(data);
     } else if (requestType == "GetProfiles") {
-        parseProfilesResponse(data);
+        const QList<OnvifProfile> profiles = parseProfilesResponse(data);
+        if (profiles.isEmpty() && !reply->property("media2").toBool()) {
+            // 오류는 아닌데 프로파일이 없다. Media2 로 한 번 더 묻는다 (거기에도 없으면 빈 목록을 알린다).
+            qInfo() << "GetProfiles (Media ver10) returned no profile - trying Media2";
+            sendGetProfiles(requestUrl, true);
+        } else {
+            m_profiles = profiles;
+            qDebug() << "Found" << m_profiles.size() << "profiles" << (reply->property("media2").toBool() ? "(Media2)" : "");
+            emit profilesReceived(m_profiles);
+        }
     } else if (requestType == "GetStreamUri") {
         QString profileToken = reply->property("profileToken").toString();
         parseStreamUriResponse(data, profileToken);
@@ -678,6 +737,8 @@ void OnvifClient::onHttpFinished(QNetworkReply* reply) {
         parseNetworkInterfacesResponse(data);
     } else if (requestType == "SetNetworkInterfaces") {
         parseSetNetworkInterfacesResponse(data);
+    } else if (requestType == "GetNetworkDefaultGateway") {
+        parseNetworkGatewayResponse(data);
     } else if (requestType == "SetNetworkDefaultGateway") {
         emit networkSettingsChanged(false);
     } else if (requestType == "SystemReboot") {
@@ -692,6 +753,8 @@ void OnvifClient::retryRequest(QNetworkReply* originalReply) {
     QString deviceUrl = originalReply->property("deviceUrl").toString();
     QString profileToken = originalReply->property("profileToken").toString();
     QUrl url = originalReply->url();
+    const bool media2 = originalReply->property("media2").toBool();
+    const QString firstError = originalReply->property("firstError").toString();
     
     originalReply->deleteLater();
     
@@ -702,64 +765,84 @@ void OnvifClient::retryRequest(QNetworkReply* originalReply) {
     } else if (requestType == "GetCapabilities") {
         getCapabilities(deviceUrl.isEmpty() ? url.toString() : deviceUrl);
     } else if (requestType == "GetProfiles") {
-        getProfiles(url.toString());
+        sendGetProfiles(url.toString(), media2, firstError);
     } else if (requestType == "GetStreamUri") {
-        getStreamUri(url.toString(), profileToken);
+        sendGetStreamUri(url.toString(), profileToken, media2, firstError);
     }
 }
 
-void OnvifClient::parseProfilesResponse(const QByteArray& data) {
-    m_profiles.clear();
+// GetProfilesResponse 를 읽는다. Media(ver10) 와 Media2(ver20) 의 모양이 거의 같아서 한 함수로 읽는다:
+//   ver10: <trt:Profiles token><tt:Name/> ... <tt:VideoEncoderConfiguration><tt:Encoding/><tt:Resolution><tt:Width/>...
+//   ver20: <tr2:Profiles token><tr2:Name/><tr2:Configurations><tr2:VideoEncoder><tt:Encoding/><tt:Resolution><tt:Width/>...
+// PTZ 설정(ver10 <tt:PTZConfiguration>, ver20 <tr2:PTZ>)이 붙어 있으면 hasPtz 다.
+// 프로파일의 이름은 Profiles 바로 아래의 Name 만이다 (설정마다 Name 이 따로 있다).
+QList<OnvifProfile> OnvifClient::parseProfilesResponse(const QByteArray& data) const {
+    QList<OnvifProfile> profiles;
     QXmlStreamReader xml(data);
-    
+
     OnvifProfile currentProfile;
     bool inProfile = false;
-    bool inVideoEncoder = false;
-    
+    int depth = 0;              // Profiles 안에서의 깊이 (Profiles 의 자식이 1)
+    int encoderDepth = 0;       // 비디오 인코더 설정 요소의 깊이. 0 = 그 밖
+
     while (!xml.atEnd()) {
         xml.readNext();
-        
+
         if (xml.isStartElement()) {
-            QString name = xml.name().toString();
-            
-            if (name == "Profiles") {
-                inProfile = true;
-                currentProfile = OnvifProfile();
-                currentProfile.token = xml.attributes().value("token").toString();
-            } else if (inProfile) {
-                if (name == "Name") {
-                    currentProfile.name = xml.readElementText();
-                } else if (name == "VideoEncoderConfiguration") {
-                    inVideoEncoder = true;
-                } else if (inVideoEncoder) {
-                    if (name == "Encoding") {
-                        currentProfile.encoding = xml.readElementText();
-                    } else if (name == "Width") {
-                        currentProfile.width = xml.readElementText().toInt();
-                    } else if (name == "Height") {
-                        currentProfile.height = xml.readElementText().toInt();
-                    } else if (name == "FrameRateLimit") {
-                        currentProfile.fps = xml.readElementText().toInt();
-                    }
+            const QString name = xml.name().toString();
+
+            if (!inProfile) {
+                if (name == "Profiles") {
+                    inProfile = true;
+                    depth = 0;
+                    encoderDepth = 0;
+                    currentProfile = OnvifProfile();
+                    currentProfile.token = xml.attributes().value("token").toString();
+                }
+                continue;
+            }
+            ++depth;
+            // readElementText 는 닫는 태그까지 읽으므로 그때는 깊이를 여기서 되돌린다.
+            if (name == "Name" && depth == 1) {
+                currentProfile.name = xml.readElementText();
+                --depth;
+            } else if ((name == "PTZConfiguration" && depth == 1) || (name == "PTZ" && depth == 2)) {
+                // ver10: Profiles 바로 아래의 PTZConfiguration, ver20: Configurations 아래의 PTZ.
+                currentProfile.hasPtz = true;
+            } else if ((name == "VideoEncoderConfiguration" || name == "VideoEncoder") && encoderDepth == 0) {
+                encoderDepth = depth;
+            } else if (encoderDepth > 0) {
+                if (name == "Encoding") {
+                    currentProfile.encoding = xml.readElementText();
+                    --depth;
+                } else if (name == "Width") {
+                    currentProfile.width = xml.readElementText().toInt();
+                    --depth;
+                } else if (name == "Height") {
+                    currentProfile.height = xml.readElementText().toInt();
+                    --depth;
+                } else if (name == "FrameRateLimit") {
+                    // Media2 는 소수로 준다 ("25.0").
+                    currentProfile.fps = qRound(xml.readElementText().toDouble());
+                    --depth;
                 }
             }
-        } else if (xml.isEndElement()) {
-            QString name = xml.name().toString();
-            
-            if (name == "Profiles") {
+        } else if (xml.isEndElement() && inProfile) {
+            if (depth == 0) {
+                // Profiles 가 닫혔다.
                 if (!currentProfile.token.isEmpty()) {
-                    m_profiles.append(currentProfile);
+                    profiles.append(currentProfile);
                 }
                 inProfile = false;
-            } else if (name == "VideoEncoderConfiguration") {
-                inVideoEncoder = false;
+                continue;
             }
+            if (depth == encoderDepth) {
+                encoderDepth = 0;
+            }
+            --depth;
         }
     }
-    
-    qDebug() << "Found" << m_profiles.size() << "profiles";
-    
-    emit profilesReceived(m_profiles);
+    return profiles;
 }
 
 void OnvifClient::parseStreamUriResponse(const QByteArray& data, const QString& profileToken) {
@@ -803,6 +886,23 @@ QString OnvifClient::createGetNetworkInterfacesRequest() const {
     return QString(
         "<tds:GetNetworkInterfaces xmlns:tds=\"http://www.onvif.org/ver10/device/wsdl\"/>"
     );
+}
+
+// GetNetworkDefaultGatewayResponse: <tds:NetworkGateway><tt:IPv4Address>192.168.1.1</tt:IPv4Address>...</tds:NetworkGateway>
+// 여러 개면 첫 IPv4 주소를 쓴다. 하나도 없으면 빈 글자를 낸다 (게이트웨이를 두지 않은 카메라).
+void OnvifClient::parseNetworkGatewayResponse(const QByteArray& data) {
+    QString gateway;
+    QXmlStreamReader xml(data);
+    while (!xml.atEnd()) {
+        xml.readNext();
+        if (xml.isStartElement() && xml.name() == QLatin1String("IPv4Address")) {
+            gateway = xml.readElementText().trimmed();
+            if (!gateway.isEmpty()) {
+                break;
+            }
+        }
+    }
+    emit networkGatewayReceived(gateway);
 }
 
 void OnvifClient::parseNetworkInterfacesResponse(const QByteArray& data) {
